@@ -26,8 +26,17 @@
 #include <QXmlStreamReader>
 
 class AssProcessor;
-class MainWindow;
 class ProcessManager;
+
+struct WorkflowRunConfig
+{
+    QString audioPath;
+    QString overrideSubsPath;
+    QString overrideSignsPath;
+    QString chaptersXmlPath;
+    bool normalizationEnabled = false;
+    bool srtMasterDecoupled = false;
+};
 
 enum class SourceFormat
 {
@@ -172,7 +181,8 @@ class WorkflowManager : public QObject
 
 public:
     explicit WorkflowManager(ReleaseTemplate t, const QString& episodeNumberForPost,
-                             const QString& episodeNumberForSearch, const QSettings& settings, MainWindow* mainWindow);
+                             const QString& episodeNumberForSearch, const QSettings& settings,
+                             const WorkflowRunConfig& config);
     ~WorkflowManager();
     void start();
     void startWithManualFile(const QString& filePath);
@@ -202,6 +212,10 @@ signals:
     void multipleAudioTracksFound(const QList<AudioTrackInfo>& candidates);
     void bitrateCheckRequest(const RenderPreset& preset, double actualBitrate);
     void pauseForSubEditRequest(const QString& subFilePath);
+    void mkvPathUpdated(const QString& path);
+    void audioPathUpdated(const QString& path);
+    void overrideSubsPathUpdated(const QString& path);
+    void overrideSignsPathUpdated(const QString& path);
 
 private slots:
     void onRssDownloaded(QNetworkReply* reply);
@@ -300,7 +314,7 @@ private:
     QString handleUserFile(const QString& sourcePath, const QString& destDir, const QString& newName = "");
     QString getInfohashFromMagnet(const QString& magnetLink) const;
 
-    MainWindow* m_mainWindow; // Указатель на главный класс UI
+    WorkflowRunConfig m_config;
     ReleaseTemplate m_template;
     QString m_episodeNumberForPost;
     QString m_episodeNumberForSearch;

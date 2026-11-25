@@ -56,11 +56,19 @@ AppSettings& AppSettings::instance()
 
 AppSettings::AppSettings(QObject* parent) : QObject(parent)
 {
+    if (QCoreApplication::organizationName().isEmpty())
+    {
+        QCoreApplication::setOrganizationName(QStringLiteral("MyCompany"));
+    }
+    if (QCoreApplication::applicationName().isEmpty())
+    {
+        QCoreApplication::setApplicationName(QStringLiteral("DubbingTool"));
+    }
 }
 
 void AppSettings::load()
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
 
     m_setupCompleted = settings.value("general/setupCompleted", false).toBool();
     m_qbittorrentHost = settings.value("webUi/host", "http://127.0.0.1").toString();
@@ -147,7 +155,7 @@ void AppSettings::load()
 
 void AppSettings::save()
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     settings.setValue("webUi/host", m_qbittorrentHost);
     settings.setValue("webUi/port", m_qbittorrentPort);
     settings.setValue("webUi/user", m_qbittorrentUser);

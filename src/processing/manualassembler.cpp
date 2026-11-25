@@ -1,6 +1,7 @@
 #include "manualassembler.h"
 
 #include "appsettings.h"
+#include "audioprocessor.h"
 #include "chapterhelper.h"
 #include "processmanager.h"
 
@@ -9,16 +10,23 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
-#include <QTimer>
+#include <QRegularExpression>
 
 ManualAssembler::ManualAssembler(const QVariantMap& params, QObject* parent, IProcessRunner* processRunner)
-    : QObject(parent), m_params(params), m_processRunner(processRunner), m_progressTimer(new QTimer(this))
+    : QObject(parent), m_params(params), m_processRunner(processRunner)
 {
     if (!m_processRunner)
     {
         m_processRunner = new ProcessManager(this);
         m_ownsProcessRunner = true;
     }
+
+    m_audioProcessor = new AudioProcessor(m_processRunner, this);
+    connect(m_audioProcessor, &AudioProcessor::logMessage, this, &ManualAssembler::logMessage);
+    connect(m_audioProcessor, &AudioProcessor::progressUpdated, this, &ManualAssembler::progressUpdated);
+    connect(m_audioProcessor, &AudioProcessor::normalizationFinished, this, &ManualAssembler::onNormalizationFinished);
+    connect(m_audioProcessor, &AudioProcessor::conversionFinished, this, &ManualAssembler::onConversionFinished);
+
     connect(m_processRunner, &IProcessRunner::processOutput, this, &ManualAssembler::onProcessText);
     connect(m_processRunner, &IProcessRunner::processStdErr, this, &ManualAssembler::onProcessText);
     connect(m_processRunner, &IProcessRunner::processFinished, this, &ManualAssembler::onProcessFinished);
@@ -57,12 +65,9 @@ void ManualAssembler::normalizeAudio()
     emit logMessage("Шаг 1: Нормализация аудио...", LogCategory::APP);
     emit progressUpdated(-1, "Нормализация аудио");
 
-    QString nugenPath = AppSettings::instance().nugenAmbPath();
-    QString originalAudioPath = m_params["russianAudioPath"].toString();
-
-    if (nugenPath.isEmpty() || !originalAudioPath.endsWith(".wav", Qt::CaseInsensitive))
+    const QString originalAudioPath = m_params["russianAudioPath"].toString();
+    if (!m_audioProcessor->startNormalization(originalAudioPath))
     {
-        emit logMessage("Нормализация пропущена (не указан путь к NUGEN или файл не .wav).", LogCategory::APP);
         if (m_params["convertAudio"].toBool())
         {
             convertAudio();
@@ -71,61 +76,25 @@ void ManualAssembler::normalizeAudio()
         {
             processSubtitlesAndAssemble();
         }
+    }
+}
+
+void ManualAssembler::onNormalizationFinished(bool success, const QString& outputPath)
+{
+    if (m_currentStep != Step::NormalizingAudio)
+    {
         return;
     }
 
-    m_originalAudioPathBeforeNormalization = originalAudioPath;
-    QFileInfo originalInfo(m_originalAudioPathBeforeNormalization);
-    QString tempInputPath = originalInfo.dir().filePath("temp_audio_for_nugen.wav");
-
-    if (QFile::exists(tempInputPath))
+    m_params["russianAudioPath"] = outputPath;
+    if (m_params["convertAudio"].toBool())
     {
-        QFile::remove(tempInputPath);
+        convertAudio();
     }
-
-    if (!QFile::copy(originalAudioPath, tempInputPath))
+    else
     {
-        emit logMessage("ОШИБКА: Не удалось переименовать аудиофайл. Нормализация отменена.", LogCategory::APP,
-                        LogLevel::Error);
-        if (m_params["convertAudio"].toBool())
-        {
-            convertAudio();
-        }
-        else
-        {
-            processSubtitlesAndAssemble();
-        }
-        return;
+        processSubtitlesAndAssemble();
     }
-
-    emit logMessage("Аудиофайл переименован в temp_audio_for_nugen.wav  для безопасной обработки.", LogCategory::APP);
-
-    QFileInfo nugenInfo(nugenPath);
-    QString ambCmdPath = nugenInfo.dir().filePath("AMBCmd.exe");
-    emit progressUpdated(-1, "Запуск NUGEN Audio AMB");
-    m_didLaunchNugen = true;
-
-    if (!QFileInfo::exists(ambCmdPath))
-    {
-        emit logMessage("Ошибка: AMBCmd.exe не найден. Нормализация пропущена.", LogCategory::APP, LogLevel::Error);
-        if (m_params["convertAudio"].toBool())
-        {
-            convertAudio();
-        }
-        else
-        {
-            processSubtitlesAndAssemble();
-        }
-        return;
-    }
-
-    QProcess::startDetached(nugenPath);
-    QTimer::singleShot(3000, this,
-                       [this, ambCmdPath, tempInputPath]()
-                       {
-                           m_processRunner->startProcess(ambCmdPath, {"-a", tempInputPath});
-                           emit progressUpdated(-1, "Нормализация аудиофайла");
-                       });
 }
 
 void ManualAssembler::convertAudio()
@@ -133,8 +102,8 @@ void ManualAssembler::convertAudio()
     m_currentStep = Step::ConvertingAudio;
     emit logMessage("Шаг 2: Конвертация аудио...", LogCategory::APP);
 
-    QString audioPath = m_params["russianAudioPath"].toString();
-    QString targetFormat = m_params.value("convertAudioFormat", "aac").toString();
+    const QString audioPath = m_params["russianAudioPath"].toString();
+    const QString targetFormat = m_params.value("convertAudioFormat", "aac").toString();
     const bool isAac = (targetFormat == "aac");
 
     auto alreadyInTargetFormat = [&](const QString& path)
@@ -151,60 +120,30 @@ void ManualAssembler::convertAudio()
         return;
     }
 
-    emit logMessage("Определение длительности аудиофайла...", LogCategory::APP);
-    QByteArray jsonData;
-    QString ffprobePath = AppSettings::instance().ffprobePath();
-    QStringList ffprobeArgs = {"-v", "error", "-show_format", "-print_format", "json", audioPath};
+    const QString outputExtension = isAac ? "mka" : targetFormat;
+    const QString newAudioPath =
+        QFileInfo(audioPath).dir().filePath(QFileInfo(audioPath).baseName() + "_converted." + outputExtension);
 
-    m_sourceAudioDurationS = 0.0;
-    if (m_processRunner->executeAndWait(ffprobePath, ffprobeArgs, jsonData) && !jsonData.isEmpty())
+    m_audioProcessor->startConversion(audioPath, newAudioPath, targetFormat, AppSettings::kDefaultAudioBitrateKbps);
+}
+
+void ManualAssembler::onConversionFinished(bool success, const QString& outputPath)
+{
+    if (m_currentStep != Step::ConvertingAudio)
     {
-        QJsonObject format = QJsonDocument::fromJson(jsonData).object()["format"].toObject();
-        m_sourceAudioDurationS = format["duration"].toString().toDouble();
-        emit logMessage(QString("Длительность: %1 секунд.").arg(m_sourceAudioDurationS), LogCategory::APP);
+        return;
+    }
+
+    if (success)
+    {
+        m_params["russianAudioPath"] = outputPath;
+        processSubtitlesAndAssemble();
     }
     else
     {
-        emit logMessage("Предупреждение: не удалось определить длительность аудио. Прогресс не будет отображаться.",
-                        LogCategory::APP, LogLevel::Warning);
+        emit logMessage("Ошибка конвертации аудио.", LogCategory::APP, LogLevel::Error);
+        emit finished(false);
     }
-
-    emit progressUpdated(0, "Конвертация аудио");
-    // Для ручной сборки MKV при AAC кодируем в Matroska-аудио контейнер (mka).
-    const QString outputExtension = isAac ? "mka" : targetFormat;
-    QString newAudioPath =
-        QFileInfo(audioPath).dir().filePath(QFileInfo(audioPath).baseName() + "_converted." + outputExtension);
-    m_params["russianAudioPath"] = newAudioPath;
-
-    m_progressLogPath = QDir::temp().filePath("dt_manual_audio_progress.log");
-    QFile::remove(m_progressLogPath);
-
-    QStringList args;
-    args << "-y" << "-i" << audioPath;
-    if (isAac)
-    {
-        if (AppSettings::instance().hasAacAtCodec())
-        {
-            args << "-c:a" << "aac_at" << "-b:a" << AppSettings::defaultAudioBitrateArg();
-        }
-        else
-        {
-            args << "-c:a" << "aac" << "-b:a" << AppSettings::defaultAudioBitrateArg();
-        }
-    }
-    else if (targetFormat == "flac")
-    {
-        args << "-c:a" << "flac";
-    }
-    args << "-progress" << QDir::toNativeSeparators(m_progressLogPath) << newAudioPath;
-
-    if (m_sourceAudioDurationS > 0)
-    {
-        connect(m_progressTimer, &QTimer::timeout, this, &ManualAssembler::onConversionProgress);
-        m_progressTimer->start(500);
-    }
-
-    m_processRunner->startProcess(AppSettings::instance().ffmpegPath(), args);
 }
 
 void ManualAssembler::processSubtitlesAndAssemble()
@@ -558,82 +497,25 @@ void ManualAssembler::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
         return;
     }
 
-    if (m_currentStep == Step::AssemblingMkv && exitCode == 1 && exitStatus == QProcess::NormalExit)
+    if (m_currentStep == Step::AssemblingMkv)
     {
-        emit logMessage("mkvmerge завершился с предупреждением (exit code 1). Сборка успешна.", LogCategory::MKVTOOLNIX,
-                        LogLevel::Warning);
-    }
-    else if (exitCode != 0 || exitStatus != QProcess::NormalExit)
-    {
-        emit logMessage("Ошибка выполнения дочернего процесса. Рабочий процесс остановлен.", LogCategory::APP,
-                        LogLevel::Error);
-        emit finished(false);
-        return;
-    }
+        if (exitCode == 1 && exitStatus == QProcess::NormalExit)
+        {
+            emit logMessage("mkvmerge завершился с предупреждением (exit code 1). Сборка успешна.",
+                            LogCategory::MKVTOOLNIX, LogLevel::Warning);
+            emit logMessage("Ручная сборка MKV успешно завершена.", LogCategory::APP);
+            emit finished(true);
+            return;
+        }
 
-    if (m_currentStep == Step::NormalizingAudio)
-    {
-        emit logMessage("Нормализация аудио завершена.", LogCategory::APP);
+        if (exitCode != 0 || exitStatus != QProcess::NormalExit)
+        {
+            emit logMessage(QString("Ошибка выполнения mkvmerge (код %1).").arg(exitCode), LogCategory::APP,
+                            LogLevel::Error);
+            emit finished(false);
+            return;
+        }
 
-        if (m_didLaunchNugen)
-        {
-            emit logMessage("Закрытие NUGEN Audio AMB...", LogCategory::APP);
-            QProcess::execute("taskkill", {"/F", "/IM", "NUGEN Audio AMB.exe", "/T"});
-            m_didLaunchNugen = false;
-        }
-        QFileInfo originalInfo(m_originalAudioPathBeforeNormalization);
-        QString tempPath = originalInfo.dir().filePath("temp_audio_for_nugen.wav");
-        QString normalizedTempPath = originalInfo.dir().filePath("temp_audio_for_nugen_corrected.wav");
-
-        if (QFileInfo::exists(normalizedTempPath))
-        {
-            QString finalBaseName = originalInfo.baseName() + "_corrected.wav";
-            QString finalPath = originalInfo.dir().filePath(finalBaseName);
-
-            if (QFile::exists(finalPath))
-            {
-                QFile::remove(finalPath);
-            }
-            if (QFile::rename(normalizedTempPath, finalPath))
-            {
-                emit logMessage("Нормализованный файл сохранен как: " + finalPath, LogCategory::APP);
-                m_params["russianAudioPath"] = finalPath;
-            }
-            else
-            {
-                emit logMessage("ОШИБКА: Не удалось скопировать нормализованный файл. Будет использован исходный файл.",
-                                LogCategory::APP, LogLevel::Error);
-                m_params["russianAudioPath"] = m_originalAudioPathBeforeNormalization;
-            }
-        }
-        else
-        {
-            emit logMessage("ПРЕДУПРЕЖДЕНИЕ: Нормализованный файл не найден. Будет использован исходный.",
-                            LogCategory::APP, LogLevel::Warning);
-            QFile::rename(tempPath, m_originalAudioPathBeforeNormalization);
-            m_params["russianAudioPath"] = m_originalAudioPathBeforeNormalization;
-        }
-        QFile::remove(tempPath);
-        QFile::remove(normalizedTempPath);
-        if (m_params["convertAudio"].toBool())
-        {
-            convertAudio();
-        }
-        else
-        {
-            processSubtitlesAndAssemble();
-        }
-    }
-    else if (m_currentStep == Step::ConvertingAudio)
-    {
-        m_progressTimer->stop();
-        disconnect(m_progressTimer, &QTimer::timeout, this, &ManualAssembler::onConversionProgress);
-        QFile::remove(m_progressLogPath);
-        emit logMessage("Конвертация аудио завершена.", LogCategory::APP);
-        processSubtitlesAndAssemble();
-    }
-    else if (m_currentStep == Step::AssemblingMkv)
-    {
         emit logMessage("Ручная сборка MKV успешно завершена.", LogCategory::APP);
         emit finished(true);
     }
@@ -643,13 +525,12 @@ void ManualAssembler::onProcessText(const QString& output)
 {
     if (!output.trimmed().isEmpty())
     {
-        LogCategory category = (m_currentStep == Step::ConvertingAudio) ? LogCategory::FFMPEG : LogCategory::MKVTOOLNIX;
-        emit logMessage(output.trimmed(), category);
+        emit logMessage(output.trimmed(), LogCategory::MKVTOOLNIX);
     }
 
     if (m_currentStep == Step::AssemblingMkv)
     {
-        QRegularExpression re("Progress: (\\d+)%");
+        static const QRegularExpression re("Progress: (\\d+)%");
         auto it = re.globalMatch(output);
         while (it.hasNext())
         {
@@ -660,42 +541,16 @@ void ManualAssembler::onProcessText(const QString& output)
     }
 }
 
-void ManualAssembler::onConversionProgress()
-{
-    QFile progressFile(m_progressLogPath);
-    if (!progressFile.open(QIODevice::ReadOnly))
-    {
-        return;
-    }
-
-    QTextStream in(&progressFile);
-    qint64 totalDurationUs = 0;
-    qint64 currentTimeUs = 0;
-
-    totalDurationUs = static_cast<qint64>(m_sourceAudioDurationS * 1000000);
-
-    while (!in.atEnd())
-    {
-        QString line = in.readLine();
-        if (line.startsWith("out_time_us="))
-        {
-            currentTimeUs = line.split('=').last().toLongLong();
-        }
-    }
-    progressFile.close();
-
-    if (totalDurationUs > 0)
-    {
-        int percentage = static_cast<int>((currentTimeUs * 100) / totalDurationUs);
-        emit progressUpdated(percentage, "Конвертация аудио");
-    }
-}
-
 void ManualAssembler::cancelOperation()
 {
     emit logMessage("Получена команда на отмену ручной сборки...", LogCategory::APP);
+    if (m_audioProcessor != nullptr)
+    {
+        m_audioProcessor->cancel();
+    }
     if (m_processRunner != nullptr)
     {
         m_processRunner->killProcess();
     }
+    m_currentStep = Step::Idle;
 }

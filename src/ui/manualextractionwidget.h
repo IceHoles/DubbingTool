@@ -2,6 +2,7 @@
 #define MANUALEXTRACTIONWIDGET_H
 
 #include "appsettings.h"
+#include "mediaprobe.h"
 #include "processmanager.h"
 
 #include <QFileInfo>
@@ -22,6 +23,7 @@ public:
     explicit ManualExtractionWidget(QWidget* parent = nullptr);
     ~ManualExtractionWidget();
     void cancel();
+    void setExternalBusy(bool busy);
 
 signals:
     // Используем ваш enum LogCategory, убедитесь что он виден (через include appsettings.h или workflowmanager.h)
@@ -43,13 +45,16 @@ private slots:
     void onExtractClicked();
     void on_chapterTimingsButton_clicked();
     void onProcessFinished(int exitCode);
+    void onMediaProbeFinished(const QString& filePath, const MediaProbeResult& result);
 
 private:
     Ui::ManualExtractionWidget* ui;
     ProcessManager* m_processManager;
+    MediaProbe* m_mediaProbe = nullptr;
     QString m_currentFile;
     double m_durationSec = 0.0;
     bool m_isExtracting = false;
+    bool m_externalBusy = false;
     bool m_currentTaskIsMkvextract = false;
 
     struct ExtractionTask
@@ -62,7 +67,7 @@ private:
     void runNextTask();
 
     void scanFile(const QString& path);
-    void parseMkvJson(const QByteArray& data);
+    void populateTracksTree(const MediaProbeResult& result);
 
     // Адаптер кодеков MKV -> Расширение файла
     QString getExtensionForMkvCodec(const QString& codecId, const QString& trackType);

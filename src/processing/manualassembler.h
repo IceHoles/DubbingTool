@@ -2,11 +2,11 @@
 #define MANUALASSEMBLER_H
 
 #include "appsettings.h"
+#include "audioprocessor.h"
 #include "iprocessrunner.h"
 
 #include <QObject>
 #include <QProcess>
-#include <QTimer>
 #include <QVariantMap>
 
 class IProcessRunner;
@@ -41,7 +41,8 @@ signals:
 private slots:
     void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onProcessText(const QString& output);
-    void onConversionProgress();
+    void onNormalizationFinished(bool success, const QString& outputPath);
+    void onConversionFinished(bool success, const QString& outputPath);
 
 private:
     void normalizeAudio();
@@ -52,6 +53,7 @@ private:
 
     QVariantMap m_params;
     IProcessRunner* m_processRunner = nullptr;
+    AudioProcessor* m_audioProcessor = nullptr;
     bool m_ownsProcessRunner = false;
 
     enum class Step
@@ -64,11 +66,6 @@ private:
     Step m_currentStep = Step::Idle;
 
     QString m_finalMkvPath;
-    double m_sourceAudioDurationS = 0.0;
-    QTimer* m_progressTimer;
-    QString m_progressLogPath;
-    QString m_originalAudioPathBeforeNormalization;
-    bool m_didLaunchNugen = false;
 };
 
 #endif // MANUALASSEMBLER_H

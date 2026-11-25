@@ -8,6 +8,9 @@
 int main(int argc, char* argv[])
 {
     QApplication a(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("MyCompany"));
+    QCoreApplication::setApplicationName(QStringLiteral("DubbingTool"));
+
     AppSettings::instance().load();
 
     const auto& settings = AppSettings::instance();

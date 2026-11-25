@@ -53,7 +53,7 @@ ManualAssemblyWidget::ManualAssemblyWidget(QWidget* parent)
 
     // Настройка пресетов авторов сабов
     ui->subAuthorComboBox->setEditable(true);
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     const QString lastSubAuthor = settings.value("ui/lastSubAuthor", "Дубляжная").toString();
     ui->subAuthorComboBox->setCurrentText(lastSubAuthor);
 
@@ -280,7 +280,7 @@ void ManualAssemblyWidget::updateChaptersUiVisibility()
 
 bool ManualAssemblyWidget::browseForFile(QLineEdit* lineEdit, const QString& caption, const QString& filter)
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     QString lastDir = settings.value("ui/lastBrowseDir").toString();
     if (lastDir.isEmpty() && !lineEdit->text().isEmpty())
     {
@@ -528,7 +528,7 @@ void ManualAssemblyWidget::on_analyzeSubsButton_clicked()
 
 void ManualAssemblyWidget::on_addFontsButton_clicked()
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     QString lastDir = settings.value("ui/lastBrowseDir").toString();
     QStringList paths = QFileDialog::getOpenFileNames(this, "Выберите файлы шрифтов", lastDir,
                                                       "Файлы шрифтов (*.ttf *.otf *.ttc);;Все файлы (*)");
@@ -735,7 +735,7 @@ void ManualAssemblyWidget::on_assembleButton_clicked()
     }
 
     // Сохраняем последнего автора сабов
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     settings.setValue("ui/lastSubAuthor", ui->subAuthorComboBox->currentText().trimmed());
 
     bool fontsMissing = false;

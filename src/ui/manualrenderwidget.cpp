@@ -66,7 +66,7 @@ ManualRenderWidget::ManualRenderWidget(QWidget* parent) : QWidget(parent), ui(ne
 
     updateRenderPresets();
 
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     QString lastPreset = settings.value("manualRender/lastUsedPreset", "").toString();
     if (!lastPreset.isEmpty())
     {
@@ -83,7 +83,7 @@ ManualRenderWidget::ManualRenderWidget(QWidget* parent) : QWidget(parent), ui(ne
     connect(ui->browseExternalSubsButton, &QPushButton::clicked, this,
             [this]()
             {
-                QSettings settings("MyCompany", "DubbingTool");
+                QSettings settings;
                 QString lastDir = settings.value("ui/lastBrowseDir").toString();
                 if (lastDir.isEmpty() && !ui->externalSubsPathEdit->text().isEmpty())
                 {
@@ -101,7 +101,7 @@ ManualRenderWidget::ManualRenderWidget(QWidget* parent) : QWidget(parent), ui(ne
     connect(ui->browseChaptersManualButton, &QPushButton::clicked, this,
             [this]()
             {
-                QSettings settings("MyCompany", "DubbingTool");
+                QSettings settings;
                 QString lastDir = settings.value("ui/lastBrowseDir").toString();
                 if (lastDir.isEmpty() && !ui->chaptersExternalPathManualEdit->text().isEmpty())
                 {
@@ -214,7 +214,7 @@ void ManualRenderWidget::dropEvent(QDropEvent* event)
 
 void ManualRenderWidget::on_browseInputButton_clicked()
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     QString lastDir = settings.value("ui/lastBrowseDir").toString();
     if (lastDir.isEmpty() && !ui->inputMkvPathEdit->text().isEmpty())
     {
@@ -232,7 +232,7 @@ void ManualRenderWidget::on_browseInputButton_clicked()
 
 void ManualRenderWidget::on_browseOutputButton_clicked()
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     QString lastDir = settings.value("ui/lastBrowseDir").toString();
     if (lastDir.isEmpty() && !ui->outputMp4PathEdit->text().isEmpty())
     {
@@ -260,7 +260,7 @@ void ManualRenderWidget::on_renderButton_clicked()
         return;
     }
 
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     settings.setValue("manualRender/lastUsedPreset", ui->renderPresetComboBox->currentText());
     settings.setValue(QStringLiteral("manualRender/reencodeAudioAac"), ui->reencodeAudioAac256CheckBox->isChecked());
 

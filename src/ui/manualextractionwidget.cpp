@@ -20,7 +20,7 @@ ManualExtractionWidget::ManualExtractionWidget(QWidget* parent)
     ui->tracksTree->header()->setDefaultSectionSize(120);
     ui->tracksTree->setColumnWidth(0, 250);
 
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     const QByteArray headerState = settings.value("ui/manualExtractionTracksHeader").toByteArray();
     if (!headerState.isEmpty())
     {
@@ -45,11 +45,20 @@ ManualExtractionWidget::ManualExtractionWidget(QWidget* parent)
     connect(m_processManager, &ProcessManager::processFinished, this, &ManualExtractionWidget::onProcessFinished);
     connect(m_processManager, &ProcessManager::processOutput, this, &ManualExtractionWidget::onProcessStdOut);
     connect(m_processManager, &ProcessManager::processStdErr, this, &ManualExtractionWidget::onProcessStdErr);
+
+    m_mediaProbe = new MediaProbe(this);
+    connect(m_mediaProbe, &MediaProbe::finished, this, &ManualExtractionWidget::onMediaProbeFinished);
+}
+
+void ManualExtractionWidget::setExternalBusy(bool busy)
+{
+    m_externalBusy = busy;
+    ui->extractButton->setEnabled(!m_isExtracting && !m_externalBusy && ui->tracksTree->topLevelItemCount() > 0);
 }
 
 ManualExtractionWidget::~ManualExtractionWidget()
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     settings.setValue("ui/manualExtractionTracksHeader", ui->tracksTree->header()->saveState());
 
     delete ui;
@@ -98,7 +107,7 @@ void ManualExtractionWidget::onBrowseClicked()
         return;
     }
 
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     QString lastDir = settings.value("ui/lastBrowseDir").toString();
     if (lastDir.isEmpty() && !ui->inputPathEdit->text().isEmpty())
     {
@@ -136,19 +145,26 @@ void ManualExtractionWidget::scanFile(const QString& path)
         return;
     }
 
-    // mkvmerge -J дает детальную инфу о кодеках и вложениях
-    QByteArray output;
-    QStringList args = {"--identify", "--identification-format", "json", m_currentFile};
+    m_mediaProbe->probeFileAsync(mkvmergeExe, m_currentFile);
+}
 
-    if (m_processManager->executeAndWait(mkvmergeExe, args, output))
+void ManualExtractionWidget::onMediaProbeFinished(const QString& filePath, const MediaProbeResult& result)
+{
+    if (filePath != m_currentFile)
     {
-        parseMkvJson(output);
-        ui->extractButton->setEnabled(true);
+        return;
+    }
+
+    if (result.ok)
+    {
+        populateTracksTree(result);
+        ui->extractButton->setEnabled(!m_isExtracting && !m_externalBusy && ui->tracksTree->topLevelItemCount() > 0);
         ui->chapterTimingsButton->setEnabled(true);
         emit logMessage("Сканирование завершено. Выберите дорожки для извлечения.", LogCategory::APP);
     }
     else
     {
+        ui->extractButton->setEnabled(false);
         ui->chapterTimingsButton->setEnabled(false);
         emit logMessage("Ошибка: не удалось просканировать файл", LogCategory::APP, LogLevel::Error);
     }
@@ -216,9 +232,8 @@ QString ManualExtractionWidget::getExtensionForMkvCodec(const QString& codecId, 
     return "bin";
 }
 
-void ManualExtractionWidget::parseMkvJson(const QByteArray& data)
+void ManualExtractionWidget::populateTracksTree(const MediaProbeResult& result)
 {
-    const MediaProbeResult result = MediaProbe::parseMkvMergeJson(data);
     m_durationSec = static_cast<double>(result.durationNs) / 1000000000.0;
 
     QTreeWidgetItem* videoRoot = new QTreeWidgetItem(ui->tracksTree, {"Видео"});
@@ -452,7 +467,7 @@ void ManualExtractionWidget::runNextTask()
     if (m_taskQueue.isEmpty())
     {
         m_isExtracting = false;
-        ui->extractButton->setEnabled(true);
+        ui->extractButton->setEnabled(!m_externalBusy && ui->tracksTree->topLevelItemCount() > 0);
         ui->chapterTimingsButton->setEnabled(!m_currentFile.isEmpty());
         emit logMessage("Извлечение завершено успешно.", LogCategory::APP);
         emit progressUpdated(100, "Готово");
@@ -468,6 +483,10 @@ void ManualExtractionWidget::runNextTask()
 
 void ManualExtractionWidget::cancel()
 {
+    if (m_mediaProbe)
+    {
+        m_mediaProbe->cancel();
+    }
     m_taskQueue.clear();
     m_isExtracting = false;
     if (m_processManager)
@@ -490,7 +509,7 @@ void ManualExtractionWidget::onProcessFinished(int exitCode)
     {
         m_taskQueue.clear();
         m_isExtracting = false;
-        ui->extractButton->setEnabled(true);
+        ui->extractButton->setEnabled(!m_externalBusy && ui->tracksTree->topLevelItemCount() > 0);
         ui->chapterTimingsButton->setEnabled(!m_currentFile.isEmpty());
         emit logMessage("Извлечение отменено пользователем.", LogCategory::APP);
         emit progressUpdated(0, "Отменено");
@@ -510,7 +529,7 @@ void ManualExtractionWidget::onProcessFinished(int exitCode)
     {
         m_taskQueue.clear();
         m_isExtracting = false;
-        ui->extractButton->setEnabled(true);
+        ui->extractButton->setEnabled(!m_externalBusy && ui->tracksTree->topLevelItemCount() > 0);
         ui->chapterTimingsButton->setEnabled(!m_currentFile.isEmpty());
         emit logMessage(QString("Ошибка извлечения (код %1).").arg(exitCode), LogCategory::APP, LogLevel::Error);
         emit progressUpdated(0, "Ошибка");

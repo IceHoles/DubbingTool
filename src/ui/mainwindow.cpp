@@ -221,7 +221,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
     qRegisterMetaType<UserInputRequest>();
     qRegisterMetaType<UserInputResponse>();
 
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     restoreGeometry(settings.value("ui/mainWindowGeometry").toByteArray());
     restoreState(settings.value("ui/mainWindowState").toByteArray());
 
@@ -266,7 +266,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
     connect(showAutoAction, &QAction::toggled, this,
             [updateTabsVisibility, showPubAction](bool checked)
             {
-                QSettings s("MyCompany", "DubbingTool");
+                QSettings s;
                 s.setValue("ui/showAutoModeTab", checked);
                 updateTabsVisibility(checked, showPubAction->isChecked());
             });
@@ -274,7 +274,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
     connect(showPubAction, &QAction::toggled, this,
             [updateTabsVisibility, showAutoAction](bool checked)
             {
-                QSettings s("MyCompany", "DubbingTool");
+                QSettings s;
                 s.setValue("ui/showPublicationTab", checked);
                 updateTabsVisibility(showAutoAction->isChecked(), checked);
             });
@@ -738,13 +738,33 @@ void MainWindow::on_startButton_clicked()
     switchToCancelMode();
     setUiEnabled(false);
 
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
+
+    WorkflowRunConfig config;
+    config.audioPath = getAudioPath();
+    config.overrideSubsPath = getOverrideSubsPath();
+    config.overrideSignsPath = getOverrideSignsPath();
+    config.chaptersXmlPath = getChaptersXmlPath();
+    config.normalizationEnabled = isNormalizationEnabled();
+    config.srtMasterDecoupled = isSrtSubsDecoupled();
 
     QThread* thread = new QThread(this);
     WorkflowManager* workflowManager =
-        new WorkflowManager(currentTemplate, episodeForPost, episodeForSearch, settings, this);
+        new WorkflowManager(currentTemplate, episodeForPost, episodeForSearch, settings, config);
 
     m_currentWorker = workflowManager; // Сохраняем указатель на текущего воркера
+    connect(
+        workflowManager, &WorkflowManager::mkvPathUpdated, this,
+        [this](const QString& path) { ui->mkvPathLineEdit->setText(path); }, Qt::QueuedConnection);
+    connect(
+        workflowManager, &WorkflowManager::audioPathUpdated, this,
+        [this](const QString& path) { ui->audioPathLineEdit->setText(path); }, Qt::QueuedConnection);
+    connect(
+        workflowManager, &WorkflowManager::overrideSubsPathUpdated, this,
+        [this](const QString& path) { ui->overrideSubsPathEdit->setText(path); }, Qt::QueuedConnection);
+    connect(
+        workflowManager, &WorkflowManager::overrideSignsPathUpdated, this,
+        [this](const QString& path) { ui->overrideSignsPathEdit->setText(path); }, Qt::QueuedConnection);
     connect(workflowManager, &WorkflowManager::multipleTorrentsFound, this, &MainWindow::onMultipleTorrentsFound,
             Qt::QueuedConnection);
     connect(this, &MainWindow::torrentSelected, workflowManager, &WorkflowManager::resumeWithSelectedTorrent);
@@ -793,7 +813,7 @@ void MainWindow::on_startButton_clicked()
 
 void MainWindow::on_selectMkvButton_clicked()
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     QString lastDir = settings.value("ui/lastBrowseDir").toString();
     if (lastDir.isEmpty() && !ui->mkvPathLineEdit->text().isEmpty())
     {
@@ -921,7 +941,7 @@ void MainWindow::updateProgress(int percentage, const QString& stageName)
 
 void MainWindow::on_selectAudioButton_clicked()
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     QString lastDir = settings.value("ui/lastBrowseDir").toString();
     if (lastDir.isEmpty() && !ui->audioPathLineEdit->text().isEmpty())
     {
@@ -1063,7 +1083,7 @@ void MainWindow::onChapterMarkersReady(const QList<ChapterMarker>& chapters, qin
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     settings.setValue("ui/mainWindowGeometry", saveGeometry());
     settings.setValue("ui/mainWindowState", saveState());
     settings.setValue("ui/mainSplitterState", ui->mainSplitter->saveState());
@@ -1091,7 +1111,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
 void MainWindow::on_browseOverrideSubsButton_clicked()
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     QString lastDir = settings.value("ui/lastBrowseDir").toString();
     if (lastDir.isEmpty() && !ui->overrideSubsPathEdit->text().isEmpty())
     {
@@ -1108,7 +1128,7 @@ void MainWindow::on_browseOverrideSubsButton_clicked()
 
 void MainWindow::on_browseOverrideSignsButton_clicked()
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     QString lastDir = settings.value("ui/lastBrowseDir").toString();
     if (lastDir.isEmpty() && !ui->overrideSignsPathEdit->text().isEmpty())
     {
@@ -1125,7 +1145,7 @@ void MainWindow::on_browseOverrideSignsButton_clicked()
 
 void MainWindow::on_browseChaptersXmlButton_clicked()
 {
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     QString lastDir = settings.value("ui/lastBrowseDir").toString();
     if (lastDir.isEmpty() && !ui->chaptersXmlPathLineEdit->text().isEmpty())
     {
@@ -1274,21 +1294,15 @@ void MainWindow::setUiEnabled(bool enabled)
 
     if (m_manualAssemblyWidget)
     {
-        auto* btn = m_manualAssemblyWidget->findChild<QPushButton*>("assembleButton");
-        if (btn)
-            btn->setEnabled(enabled);
+        m_manualAssemblyWidget->setAssembling(!enabled);
     }
     if (m_manualRenderWidget)
     {
-        auto* btn = m_manualRenderWidget->findChild<QPushButton*>("renderButton");
-        if (btn)
-            btn->setEnabled(enabled);
+        m_manualRenderWidget->setRendering(!enabled);
     }
     if (m_manualExtractionWidget)
     {
-        auto* btn = m_manualExtractionWidget->findChild<QPushButton*>("extractButton");
-        if (btn)
-            btn->setEnabled(enabled);
+        m_manualExtractionWidget->setExternalBusy(!enabled);
     }
 }
 

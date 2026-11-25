@@ -608,7 +608,7 @@ void TemplateEditor::buildPostTemplateCatalogDialogUi(QDialog* dialog)
     splitter->addWidget(rightPane);
     splitter->setStretchFactor(0, 2);
     splitter->setStretchFactor(1, 3);
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     const QByteArray splitterState = settings.value("ui/templateEditor/postCatalogSplitter").toByteArray();
     if (!splitterState.isEmpty())
     {
@@ -650,7 +650,7 @@ void TemplateEditor::onOpenPostTemplateCatalogClicked()
     m_postTemplateDialog = new QDialog(this);
     m_postTemplateDialog->setAttribute(Qt::WA_DeleteOnClose);
     m_postTemplateDialog->setWindowTitle("Каталог шаблонов постов");
-    QSettings settings("MyCompany", "DubbingTool");
+    QSettings settings;
     const QByteArray geometry = settings.value("ui/templateEditor/postCatalogGeometry").toByteArray();
     if (!geometry.isEmpty())
     {
@@ -671,7 +671,7 @@ void TemplateEditor::onOpenPostTemplateCatalogClicked()
                 {
                     return;
                 }
-                QSettings settings("MyCompany", "DubbingTool");
+                QSettings settings;
                 settings.setValue("ui/templateEditor/postCatalogGeometry", m_postTemplateDialog->saveGeometry());
                 if (auto* splitter = m_postTemplateDialog->findChild<QSplitter*>("postTemplateCatalogSplitter"))
                 {

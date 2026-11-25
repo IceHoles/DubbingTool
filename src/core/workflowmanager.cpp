@@ -93,8 +93,8 @@ namespace
 
 WorkflowManager::WorkflowManager(ReleaseTemplate t, const QString& episodeNumberForPost,
                                  const QString& episodeNumberForSearch, const QSettings& settings,
-                                 MainWindow* mainWindow)
-    : QObject(nullptr), m_mainWindow(mainWindow), m_template(t), m_episodeNumberForPost(episodeNumberForPost),
+                                 const WorkflowRunConfig& config)
+    : QObject(nullptr), m_config(config), m_template(t), m_episodeNumberForPost(episodeNumberForPost),
       m_episodeNumberForSearch(episodeNumberForSearch), m_wasUserInputRequested(false)
 {
     m_webUiHost = settings.value("webUi/host", "http://127.0.0.1").toString();
@@ -106,11 +106,12 @@ WorkflowManager::WorkflowManager(ReleaseTemplate t, const QString& episodeNumber
     m_ffmpegPath = settings.value("paths/ffmpeg", "ffmpeg").toString();
     m_renderPreset = AppSettings::instance().findRenderPreset(m_template.renderPresetName);
     m_customRenderArgs = settings.value("render/custom_args", "").toString();
-    m_overrideSubsPath = m_mainWindow->getOverrideSubsPath();
-    m_overrideSignsPath = m_mainWindow->getOverrideSignsPath();
-    m_userChaptersXmlPath = m_mainWindow->getChaptersXmlPath();
-    m_isNormalizationEnabled = m_mainWindow->isNormalizationEnabled();
-    m_isSrtMasterDecoupled = m_mainWindow->isSrtSubsDecoupled();
+    m_mainRuAudioPath = m_config.audioPath;
+    m_overrideSubsPath = m_config.overrideSubsPath;
+    m_overrideSignsPath = m_config.overrideSignsPath;
+    m_userChaptersXmlPath = m_config.chaptersXmlPath;
+    m_isNormalizationEnabled = m_config.normalizationEnabled;
+    m_isSrtMasterDecoupled = m_config.srtMasterDecoupled;
 
     m_netManager = new QNetworkAccessManager(this);
     m_hashFindTimer = new QTimer(this);
@@ -197,7 +198,7 @@ void WorkflowManager::startWithManualFile(const QString& filePath)
 
     m_mkvFilePath = newPath;
     m_sourceFormat = detectSourceFormat(m_mkvFilePath);
-    m_mainWindow->findChild<QLineEdit*>("mkvPathLineEdit")->setText(m_mkvFilePath);
+    emit mkvPathUpdated(m_mkvFilePath);
 
     if (m_sourceFormat == SourceFormat::MP4)
     {
@@ -1181,7 +1182,7 @@ void WorkflowManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
                 else
                 {
                     m_mainRuAudioPath = finalPath;
-                    m_mainWindow->findChild<QLineEdit*>("audioPathLineEdit")->setText(m_mainRuAudioPath);
+                    emit audioPathUpdated(m_mainRuAudioPath);
                 }
                 m_wasNormalizationPerformed = true;
             }
@@ -2531,7 +2532,7 @@ void WorkflowManager::resumeWithUserInput(const UserInputResponse& response)
             if (m_mainRuAudioPath.isEmpty())
             {
                 m_mainRuAudioPath = newAudioPath;
-                m_mainWindow->findChild<QLineEdit*>("audioPathLineEdit")->setText(m_mainRuAudioPath);
+                emit audioPathUpdated(m_mainRuAudioPath);
             }
             else
             {
@@ -3095,13 +3096,13 @@ void WorkflowManager::prepareUserFiles()
     emit logMessage("Перемещение пользовательских файлов в структуру проекта...", LogCategory::APP);
 
     // 1. Русская аудиодорожка
-    QString oldAudioPath = m_mainWindow->getAudioPath();
+    QString oldAudioPath = m_config.audioPath;
     QString newAudioPath = handleUserFile(oldAudioPath, m_paths->sourcesPath);
 
     if (newAudioPath != oldAudioPath && !newAudioPath.isEmpty())
     {
         m_mainRuAudioPath = newAudioPath;
-        m_mainWindow->findChild<QLineEdit*>("audioPathLineEdit")->setText(m_mainRuAudioPath);
+        emit audioPathUpdated(m_mainRuAudioPath);
         emit logMessage("Путь к аудиодорожке обновлен: " + m_mainRuAudioPath, LogCategory::APP);
     }
     else if (!newAudioPath.isEmpty())
@@ -3111,12 +3112,11 @@ void WorkflowManager::prepareUserFiles()
     }
 
     // 2. Свои субтитры
-    QString newSubsPath =
-        handleUserFile(m_mainWindow->getOverrideSubsPath(), m_paths->sourcesPath, "override_subs.ass");
+    QString newSubsPath = handleUserFile(m_config.overrideSubsPath, m_paths->sourcesPath, "override_subs.ass");
     if (!newSubsPath.isEmpty() && newSubsPath != m_overrideSubsPath)
     {
         m_overrideSubsPath = newSubsPath;
-        m_mainWindow->findChild<QLineEdit*>("overrideSubsPathEdit")->setText(m_overrideSubsPath);
+        emit overrideSubsPathUpdated(m_overrideSubsPath);
         emit logMessage("Путь к файлу субтитров обновлен: " + m_overrideSubsPath, LogCategory::APP);
     }
     else if (!newSubsPath.isEmpty())
@@ -3125,12 +3125,11 @@ void WorkflowManager::prepareUserFiles()
     }
 
     // 3. Свои надписи
-    QString newSignsPath =
-        handleUserFile(m_mainWindow->getOverrideSignsPath(), m_paths->sourcesPath, "override_signs.ass");
+    QString newSignsPath = handleUserFile(m_config.overrideSignsPath, m_paths->sourcesPath, "override_signs.ass");
     if (!newSignsPath.isEmpty() && newSignsPath != m_overrideSignsPath)
     {
         m_overrideSignsPath = newSignsPath;
-        m_mainWindow->findChild<QLineEdit*>("overrideSignsPathEdit")->setText(m_overrideSignsPath);
+        emit overrideSignsPathUpdated(m_overrideSignsPath);
         emit logMessage("Путь к файлу надписей обновлен: " + m_overrideSignsPath, LogCategory::APP);
     }
     else if (!newSignsPath.isEmpty())
