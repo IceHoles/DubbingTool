@@ -284,6 +284,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         ui->mainTabWidget->setCurrentWidget(ui->assemblyTab);
     }
 
+    ui->mainSplitter->setHandleWidth(6);
+    ui->mainSplitter->setChildrenCollapsible(false);
     ui->mainSplitter->setStretchFactor(0, 3);
     ui->mainSplitter->setStretchFactor(1, 1);
     if (settings.contains("ui/mainSplitterState"))
@@ -292,7 +294,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
     }
     else
     {
-        ui->mainSplitter->setSizes({520, 180});
+        ui->mainSplitter->setSizes({620, 160});
     }
 
     connect(ui->clearLogButton, &QPushButton::clicked, ui->logOutput, &QPlainTextEdit::clear);

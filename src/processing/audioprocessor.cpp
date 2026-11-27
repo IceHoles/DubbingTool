@@ -37,7 +37,7 @@ AudioProcessor::~AudioProcessor()
     }
     cleanupProgressFile();
 
-    if (m_didLaunchNugen)
+    if (m_didLaunchNugen && m_manageNugenGui)
     {
         terminateNugenAmbProcess();
         m_didLaunchNugen = false;
@@ -62,7 +62,7 @@ void AudioProcessor::cancel()
         m_runner->killProcess();
     }
 
-    if (m_didLaunchNugen)
+    if (m_didLaunchNugen && m_manageNugenGui)
     {
         terminateNugenAmbProcess();
         m_didLaunchNugen = false;
@@ -86,7 +86,7 @@ QString AudioProcessor::getCorrectedNugenWavPath(const QString& inputWav)
 QString AudioProcessor::getFinalCorrectedWavPath(const QString& inputWav)
 {
     const QFileInfo info(inputWav);
-    return info.dir().filePath(info.baseName() + QStringLiteral("_corrected.wav"));
+    return info.dir().filePath(info.completeBaseName() + QStringLiteral("_corrected.wav"));
 }
 
 bool AudioProcessor::prepareNugenFiles(const QString& inputWav, QString& tempInputWav)
@@ -237,8 +237,11 @@ bool AudioProcessor::startNormalization(const QString& inputWav)
     emit progressUpdated(-1, QStringLiteral("Запуск NUGEN Audio AMB"));
 
     m_state = State::Normalizing;
-    QProcess::startDetached(nugenPath);
-    m_didLaunchNugen = true;
+    if (m_manageNugenGui)
+    {
+        QProcess::startDetached(nugenPath);
+        m_didLaunchNugen = true;
+    }
 
     auto launchAmbCmd = [this, ambCmdPath, tempInputPath]()
     {
@@ -283,9 +286,9 @@ bool AudioProcessor::startConversion(const QString& inputAudio, const QString& o
             LogCategory::APP, LogLevel::Warning);
     }
 
+    cleanupProgressFile();
     m_progressLogPath =
         QDir::temp().filePath(QStringLiteral("dt_audio_progress_%1.log").arg(QRandomGenerator::global()->generate()));
-    cleanupProgressFile();
 
     const QStringList args = buildConversionArgs(inputAudio, outputAudio, format, bitrateKbps, m_progressLogPath);
 
@@ -326,10 +329,16 @@ bool AudioProcessor::normalizeNugenAmb(const QString& inputWav, QString& outputW
         return false;
     }
 
-    QProcess::startDetached(nugenPath);
+    if (m_manageNugenGui)
+    {
+        QProcess::startDetached(nugenPath);
+    }
     QByteArray output;
     const bool success = m_runner->executeAndWait(ambCmdPath, {QStringLiteral("-a"), tempInputPath}, output);
-    terminateNugenAmbProcess();
+    if (m_manageNugenGui)
+    {
+        terminateNugenAmbProcess();
+    }
 
     if (!success)
     {
@@ -357,7 +366,7 @@ void AudioProcessor::onProcessFinished(int exitCode)
 {
     if (m_state == State::Normalizing)
     {
-        if (m_didLaunchNugen)
+        if (m_didLaunchNugen && m_manageNugenGui)
         {
             emit logMessage(QStringLiteral("Закрытие NUGEN Audio AMB..."), LogCategory::APP);
             terminateNugenAmbProcess();

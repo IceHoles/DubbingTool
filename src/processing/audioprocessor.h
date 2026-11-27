@@ -47,6 +47,14 @@ public:
     {
         m_nugenLaunchDelayMs = ms;
     }
+    void setManageNugenGui(bool enabled)
+    {
+        m_manageNugenGui = enabled;
+    }
+    bool manageNugenGui() const
+    {
+        return m_manageNugenGui;
+    }
 
     // Static utilities
     static QStringList buildConversionArgs(const QString& inputAudio, const QString& outputAudio,
@@ -82,6 +90,7 @@ private:
     // Normalization state
     QString m_originalWavPath;
     bool m_didLaunchNugen = false;
+    bool m_manageNugenGui = true;
     int m_nugenLaunchDelayMs = 3000;
 
     // Conversion state

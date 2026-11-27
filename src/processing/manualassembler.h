@@ -29,6 +29,8 @@ public:
         return m_processRunner;
     }
 
+    static QString suggestOutputFileName(const QString& videoPath);
+
 public slots:
     void cancelOperation();
 
@@ -64,6 +66,7 @@ private:
         AssemblingMkv
     };
     Step m_currentStep = Step::Idle;
+    bool m_finishedEmitted = false;
 
     QString m_finalMkvPath;
 };

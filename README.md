@@ -18,7 +18,7 @@
   - Автоматический поиск и прикрепление используемых шрифтов (`FontFinder`).
   - Интегрированная нормализация аудио через NUGEN AMB и конвертация в AAC 320 kbps / FLAC (`AudioProcessor`).
 - **Ручной рендер (Manual Render):**
-  - Поддержка пресетов HandBrake / FFmpeg с аппаратным ускорением (NVIDIA NVENC, Intel QSV, AMD AMF, CPU x264).
+  - Пресеты FFmpeg с аппаратным ускорением (NVIDIA hevc_nvenc, Intel hevc_qsv, CPU libx265).
   - Единый стандарт качества аудио: **320 kbps** (AAC `aac_at` / `aac` или FLAC).
   - Вшивание субтитров (hardsub) как из встроенных дорожек контейнера, так и из внешних `.ass`/`.srt`.
   - Удобный Drag-and-Drop входных файлов и субтитров.
@@ -54,7 +54,7 @@
 ### Сборка через cmd / PowerShell
 Рекомендуется запускать через `cmd.exe` или скрипт `build.bat`:
 ```cmd
-cmd /c "\"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat\" && cd /d \"c:\Users\icehole\git\DubbingTool\" && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:/Qt/6.10.2/msvc2022_64 && cmake --build build --config Release"
+cmd /c "\"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat\" && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:/Qt/6.10.2/msvc2022_64 && cmake --build build --config Release"
 ```
 
 ### Запуск юнит-тестов (CTest)
@@ -82,4 +82,4 @@ cmd /c "set PATH=C:\Qt\6.10.2\msvc2022_64\bin;%PATH% && ctest --test-dir build -
 
 ## 📝 Лицензия
 
-Распространяется под лицензией MIT. Подробности см. в файле [LICENSE](file:///c:/Users/icehole/git/DubbingTool/LICENSE).
+Распространяется под лицензией MIT. Подробности см. в файле [LICENSE](LICENSE).

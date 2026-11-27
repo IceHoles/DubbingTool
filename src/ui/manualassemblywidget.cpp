@@ -2,6 +2,7 @@
 
 #include "appsettings.h"
 #include "fontfinder.h"
+#include "manualassembler.h"
 #include "mediaprobe.h"
 #include "trackselectordialog.h"
 #include "ui_manualassemblywidget.h"
@@ -46,7 +47,15 @@ ManualAssemblyWidget::ManualAssemblyWidget(QWidget* parent)
             [this]() { emit chapterTimingsRequested(chapterTimingSourcePath()); });
 
     connect(ui->videoPathEdit, &QLineEdit::editingFinished, this,
-            [this]() { probeVideoAudioTracks(ui->videoPathEdit->text().trimmed(), false); });
+            [this]()
+            {
+                const QString path = ui->videoPathEdit->text().trimmed();
+                if (QFileInfo::exists(path))
+                {
+                    updateAutoOutputName(path);
+                }
+                probeVideoAudioTracks(path, false);
+            });
 
     ui->convertAudioFormatComboBox->setVisible(ui->convertAudioCheckBox->isChecked());
     updateChaptersUiVisibility();
@@ -58,10 +67,29 @@ ManualAssemblyWidget::ManualAssemblyWidget(QWidget* parent)
     ui->subAuthorComboBox->setCurrentText(lastSubAuthor);
 
     ui->selectAudioFromVideoButton->setEnabled(false);
+
+    ui->fontsListWidget->setTextElideMode(Qt::ElideNone);
+    ui->fontsListWidget->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    ui->fontsListWidget->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+
+    ui->middleSplitter->setHandleWidth(6);
+    ui->middleSplitter->setChildrenCollapsible(false);
+    ui->middleSplitter->setStretchFactor(0, 1);
+    ui->middleSplitter->setStretchFactor(1, 3);
+    if (settings.contains("ui/manualAssemblyMiddleSplitter"))
+    {
+        ui->middleSplitter->restoreState(settings.value("ui/manualAssemblyMiddleSplitter").toByteArray());
+    }
+    else
+    {
+        ui->middleSplitter->setSizes({250, 590});
+    }
 }
 
 ManualAssemblyWidget::~ManualAssemblyWidget()
 {
+    QSettings settings;
+    settings.setValue("ui/manualAssemblyMiddleSplitter", ui->middleSplitter->saveState());
     delete ui;
 }
 
@@ -302,12 +330,11 @@ void ManualAssemblyWidget::updateAutoOutputName(const QString& videoPath)
     {
         return;
     }
-    const QString base = QFileInfo(videoPath).completeBaseName();
-    if (base.isEmpty())
+    const QString suggested = ManualAssembler::suggestOutputFileName(videoPath);
+    if (suggested.isEmpty())
     {
         return;
     }
-    const QString suggested = QStringLiteral("[DUB] %1.mkv").arg(base);
     const QString current = ui->outputFileNameEdit->text().trimmed();
     if (current.isEmpty() || current == m_lastAutoOutputName)
     {

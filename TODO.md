@@ -6,7 +6,7 @@
 - [x] Полный переход на Dependency Injection через `IProcessRunner` (`ProcessManager`, `FakeProcessRunner`).
 - [x] Единый модуль анализа медиафайлов `MediaProbe` (асинхронное зондирование, парсинг JSON-манифеста `mkvmerge -J`).
 - [x] Единый диалог селектора дорожек `TrackSelectorDialog` (фильтрация каналов, отказ от дорожки, автовыбор).
-- [x] Единый модуль обработки аудио `AudioProcessor` (NUGEN AMB нормализация, конвертация WAV $\to$ AAC 320k / FLAC с отслеживанием прогресса).
+- [x] Единый модуль обработки аудио `AudioProcessor` (NUGEN AMB нормализация, конвертация WAV → AAC 320k / FLAC с отслеживанием прогресса).
 - [x] Потокобезопасность `WorkflowManager`: конфигурация через `WorkflowRunConfig`, исключение GUI-вызовов из фонового `QThread`, реактивные сигналы `mkvPathUpdated`, `audioPathUpdated` и др.
 - [x] Централизация `QSettings`: глобальная регистрация имени организации/приложения в `main.cpp` и `AppSettings`, отказ от сырого хардкода по всему коду.
 - [x] Очистка `MainWindow::setUiEnabled`: прямое управление состоянием дочерних виджетов (`setAssembling`, `setRendering`, `setExternalBusy`) без хрупких `findChild`.

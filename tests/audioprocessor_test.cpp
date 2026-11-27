@@ -120,6 +120,10 @@ void AudioProcessorTest::testStartConversionWithFakeRunner()
     QVERIFY(!starts.isEmpty());
     const auto& call = starts.first();
     QVERIFY(call.arguments.contains(QStringLiteral("320k")));
+    QVERIFY(call.arguments.contains(QStringLiteral("-progress")));
+    const int idxProgress = call.arguments.indexOf(QStringLiteral("-progress"));
+    QVERIFY(idxProgress >= 0 && idxProgress + 1 < call.arguments.size());
+    QVERIFY(!call.arguments.at(idxProgress + 1).isEmpty());
 }
 
 void AudioProcessorTest::testStartNormalizationWithFakeRunner()
@@ -141,6 +145,7 @@ void AudioProcessorTest::testStartNormalizationWithFakeRunner()
 
     FakeProcessRunner fakeRunner;
     AudioProcessor processor(&fakeRunner);
+    processor.setManageNugenGui(false);
     processor.setNugenLaunchDelayMs(0); // instant launch for tests
 
     // Simulate NUGEN AMB writing corrected file

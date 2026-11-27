@@ -43,6 +43,7 @@ ManualAssembler::~ManualAssembler()
 void ManualAssembler::start()
 {
     emit logMessage("--- Начало ручной сборки ---", LogCategory::APP);
+    m_finishedEmitted = false;
     m_currentStep = Step::Idle;
 
     if (m_params["normalizeAudio"].toBool())
@@ -81,6 +82,7 @@ void ManualAssembler::normalizeAudio()
 
 void ManualAssembler::onNormalizationFinished(bool success, const QString& outputPath)
 {
+    Q_UNUSED(success);
     if (m_currentStep != Step::NormalizingAudio)
     {
         return;
@@ -122,7 +124,7 @@ void ManualAssembler::convertAudio()
 
     const QString outputExtension = isAac ? "mka" : targetFormat;
     const QString newAudioPath =
-        QFileInfo(audioPath).dir().filePath(QFileInfo(audioPath).baseName() + "_converted." + outputExtension);
+        QFileInfo(audioPath).dir().filePath(QFileInfo(audioPath).completeBaseName() + "_converted." + outputExtension);
 
     m_audioProcessor->startConversion(audioPath, newAudioPath, targetFormat, AppSettings::kDefaultAudioBitrateKbps);
 }
@@ -492,8 +494,12 @@ void ManualAssembler::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
 {
     if ((m_processRunner != nullptr) && m_processRunner->wasKilled())
     {
-        emit logMessage("Ручная сборка отменена пользователем.", LogCategory::APP);
-        emit finished(false);
+        if (!m_finishedEmitted)
+        {
+            m_finishedEmitted = true;
+            emit logMessage("Ручная сборка отменена пользователем.", LogCategory::APP);
+            emit finished(false);
+        }
         return;
     }
 
@@ -504,6 +510,7 @@ void ManualAssembler::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
             emit logMessage("mkvmerge завершился с предупреждением (exit code 1). Сборка успешна.",
                             LogCategory::MKVTOOLNIX, LogLevel::Warning);
             emit logMessage("Ручная сборка MKV успешно завершена.", LogCategory::APP);
+            m_finishedEmitted = true;
             emit finished(true);
             return;
         }
@@ -512,38 +519,45 @@ void ManualAssembler::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
         {
             emit logMessage(QString("Ошибка выполнения mkvmerge (код %1).").arg(exitCode), LogCategory::APP,
                             LogLevel::Error);
+            m_finishedEmitted = true;
             emit finished(false);
             return;
         }
 
         emit logMessage("Ручная сборка MKV успешно завершена.", LogCategory::APP);
+        m_finishedEmitted = true;
         emit finished(true);
     }
 }
 
 void ManualAssembler::onProcessText(const QString& output)
 {
+    if (m_currentStep != Step::AssemblingMkv)
+    {
+        return;
+    }
+
     if (!output.trimmed().isEmpty())
     {
         emit logMessage(output.trimmed(), LogCategory::MKVTOOLNIX);
     }
 
-    if (m_currentStep == Step::AssemblingMkv)
+    static const QRegularExpression re("Progress: (\\d+)%");
+    auto it = re.globalMatch(output);
+    while (it.hasNext())
     {
-        static const QRegularExpression re("Progress: (\\d+)%");
-        auto it = re.globalMatch(output);
-        while (it.hasNext())
-        {
-            auto match = it.next();
-            int percentage = match.captured(1).toInt();
-            emit progressUpdated(percentage, "Сборка MKV");
-        }
+        auto match = it.next();
+        int percentage = match.captured(1).toInt();
+        emit progressUpdated(percentage, "Сборка MKV");
     }
 }
 
 void ManualAssembler::cancelOperation()
 {
     emit logMessage("Получена команда на отмену ручной сборки...", LogCategory::APP);
+    const Step prevStep = m_currentStep;
+    m_currentStep = Step::Idle;
+
     if (m_audioProcessor != nullptr)
     {
         m_audioProcessor->cancel();
@@ -552,5 +566,76 @@ void ManualAssembler::cancelOperation()
     {
         m_processRunner->killProcess();
     }
-    m_currentStep = Step::Idle;
+
+    if (prevStep == Step::NormalizingAudio && !m_finishedEmitted)
+    {
+        m_finishedEmitted = true;
+        emit finished(false);
+    }
+}
+
+QString ManualAssembler::suggestOutputFileName(const QString& videoPath)
+{
+    QString name = QFileInfo(videoPath).completeBaseName().trimmed();
+    if (name.isEmpty())
+    {
+        return QString();
+    }
+
+    // 1. Strip leading [DUB] prefix (case-insensitive + spaces)
+    static const QRegularExpression dubPrefixRe(QStringLiteral(R"(^\[DUB\]\s*)"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    name.remove(dubPrefixRe);
+    name = name.trimmed();
+    if (name.isEmpty())
+    {
+        return QStringLiteral("[DUB].mkv");
+    }
+
+    // 2. Separate trailing metadata/tags in brackets or parentheses like [1080p], (720p), [WEBRip]
+    static const QRegularExpression tagsRe(QStringLiteral(R"((\s*(?:\[[^\]]*\]|\([^\)]*\))\s*)+$)"));
+    QString tagsPart;
+    QString mainPart = name;
+    const auto matchTags = tagsRe.match(name);
+    if (matchTags.hasMatch())
+    {
+        mainPart = name.left(matchTags.capturedStart()).trimmed();
+        tagsPart = name.mid(matchTags.capturedStart()).trimmed();
+    }
+
+    // 3. Check for episode number (1-3 digits, optional v\d+)
+    // Case A: Already has a hyphen/dash before episode number (e.g. "Title - 05", "Title-05", "Title -05", "Title --
+    // 05")
+    static const QRegularExpression hyphenNumRe(QStringLiteral(R"(^(.*?)[-–—\s]*[-–—]\s*(\d{1,3}(?:v\d+)?)$)"),
+                                                QRegularExpression::CaseInsensitiveOption);
+
+    // Case B: Space or underscore before episode number (e.g. "Title 05", "Title_05", "Mob Psycho 100 05")
+    // but not 4-digit year (e.g. "Movie 2026") and not resolution (handled by \d{1,3} and optional v\d+)
+    static const QRegularExpression spaceUnderscoreNumRe(QStringLiteral(R"(^(.*?\S)[\s_]+(\d{1,3}(?:v\d+)?)$)"),
+                                                         QRegularExpression::CaseInsensitiveOption);
+
+    const auto matchHyphen = hyphenNumRe.match(mainPart);
+    if (matchHyphen.hasMatch() && !matchHyphen.captured(1).trimmed().isEmpty())
+    {
+        mainPart = QStringLiteral("%1 - %2").arg(matchHyphen.captured(1).trimmed(), matchHyphen.captured(2));
+    }
+    else
+    {
+        const auto matchSpace = spaceUnderscoreNumRe.match(mainPart);
+        if (matchSpace.hasMatch())
+        {
+            mainPart = QStringLiteral("%1 - %2").arg(matchSpace.captured(1).trimmed(), matchSpace.captured(2));
+        }
+    }
+
+    if (!tagsPart.isEmpty())
+    {
+        name = mainPart.isEmpty() ? tagsPart : QStringLiteral("%1 %2").arg(mainPart, tagsPart);
+    }
+    else
+    {
+        name = mainPart;
+    }
+
+    return QStringLiteral("[DUB] %1.mkv").arg(name);
 }

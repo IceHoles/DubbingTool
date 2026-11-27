@@ -1,6 +1,8 @@
 ﻿#include "workflowmanager.h"
 
+#include "appsettings.h"
 #include "assprocessor.h"
+#include "audioprocessor.h"
 #include "chapterhelper.h"
 #include "fontfinder.h"
 #include "mainwindow.h"
@@ -1157,49 +1159,32 @@ void WorkflowManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
         if (m_didLaunchNugen)
         {
             emit logMessage("Закрытие NUGEN Audio AMB...", LogCategory::APP);
-            QProcess::execute("taskkill", {"/F", "/IM", "NUGEN Audio AMB.exe", "/T"});
+            AudioProcessor::terminateNugenAmbProcess();
             m_didLaunchNugen = false;
         }
 
-        QFileInfo originalInfo(m_originalAudioPathBeforeNormalization);
-        QString tempPath = originalInfo.dir().filePath("temp_audio_for_nugen.wav");
-        QString normalizedTempPath = originalInfo.dir().filePath("temp_audio_for_nugen_corrected.wav");
-        if (QFileInfo::exists(normalizedTempPath))
+        QString finalPath;
+        QString errorString;
+        if (AudioProcessor::finalizeNugenFiles(m_originalAudioPathBeforeNormalization, finalPath, &errorString))
         {
-            QString finalBaseName = originalInfo.baseName() + "_corrected.wav";
-            QString finalPath = originalInfo.dir().filePath(finalBaseName);
-            if (QFile::exists(finalPath))
+            emit logMessage("Нормализованный файл сохранен как: " + finalPath, LogCategory::APP);
+            if (m_lastStepBeforeRequest == Step::AssemblingSrtMaster)
             {
-                QFile::remove(finalPath);
-            }
-            if (QFile::rename(normalizedTempPath, finalPath))
-            {
-                emit logMessage("Нормализованный файл сохранен как: " + finalPath, LogCategory::APP);
-                if (m_lastStepBeforeRequest == Step::AssemblingSrtMaster)
-                {
-                    m_wavForSrtMasterPath = finalPath;
-                }
-                else
-                {
-                    m_mainRuAudioPath = finalPath;
-                    emit audioPathUpdated(m_mainRuAudioPath);
-                }
-                m_wasNormalizationPerformed = true;
+                m_wavForSrtMasterPath = finalPath;
             }
             else
             {
-                emit logMessage("ОШИБКА: Не удалось переименовать нормализованный файл.", LogCategory::APP,
-                                LogLevel::Error);
-                emit workflowAborted();
+                m_mainRuAudioPath = finalPath;
+                emit audioPathUpdated(m_mainRuAudioPath);
             }
+            m_wasNormalizationPerformed = true;
         }
         else
         {
-            emit logMessage("ОШИБКА: Нормализованный файл не найден.", LogCategory::APP, LogLevel::Error);
+            emit logMessage("ОШИБКА: " + errorString, LogCategory::APP, LogLevel::Error);
             emit workflowAborted();
+            return;
         }
-        QFile::remove(tempPath);
-        QFile::remove(normalizedTempPath);
         processSubtitles();
         break;
     }
@@ -1220,17 +1205,9 @@ void WorkflowManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
             emit logMessage("Конвертация аудио для MKV завершена. Запуск отдельной конвертации для MP4...",
                             LogCategory::APP);
 
-            QStringList args;
-            args << "-y" << "-i" << m_mainRuAudioPath;
-            if (AppSettings::instance().hasAacAtCodec())
-            {
-                args << "-c:a" << "aac_at" << "-b:a" << AppSettings::defaultAudioBitrateArg();
-            }
-            else
-            {
-                args << "-c:a" << "aac" << "-b:a" << AppSettings::defaultAudioBitrateArg();
-            }
-            args << "-progress" << QDir::toNativeSeparators(m_ffmpegProgressFile) << m_audioConversionCurrentOutputPath;
+            const QStringList args = AudioProcessor::buildConversionArgs(
+                m_mainRuAudioPath, m_audioConversionCurrentOutputPath, QStringLiteral("aac"),
+                AppSettings::kDefaultAudioBitrateKbps, m_ffmpegProgressFile);
 
             m_progressTimer->disconnect();
             connect(m_progressTimer, &QTimer::timeout, this, &WorkflowManager::onAudioConversionProgress);
@@ -1431,15 +1408,8 @@ void WorkflowManager::audioPreparation()
     m_didLaunchNugen = true;
 
     m_originalAudioPathBeforeNormalization = targetWavPath;
-    QFileInfo originalInfo(m_originalAudioPathBeforeNormalization);
-    QString tempInputPath = originalInfo.dir().filePath("temp_audio_for_nugen.wav");
-
-    if (QFile::exists(tempInputPath))
-    {
-        QFile::remove(tempInputPath);
-    }
-
-    if (!QFile::copy(targetWavPath, tempInputPath))
+    QString tempInputPath;
+    if (!AudioProcessor::prepareNugenFiles(targetWavPath, tempInputPath))
     {
         emit logMessage("ОШИБКА: Не удалось скопировать временный аудиофайл.", LogCategory::APP, LogLevel::Error);
         emit workflowAborted();
@@ -1536,25 +1506,7 @@ void WorkflowManager::convertAudioIfNeeded()
 
     m_ffmpegProgressFile = QDir(m_paths->sourcesPath).filePath("ffmpeg_progress.log");
 
-    QStringList args;
-    args << "-y" << "-i" << m_mainRuAudioPath;
-
-    if (isAac)
-    {
-        if (AppSettings::instance().hasAacAtCodec())
-        {
-            args << "-c:a" << "aac_at" << "-b:a" << AppSettings::defaultAudioBitrateArg();
-        }
-        else
-        {
-            args << "-c:a" << "aac" << "-b:a" << AppSettings::defaultAudioBitrateArg();
-        }
-    }
-    else if (targetFormat == "flac")
-    {
-        args << "-c:a" << "flac";
-    }
-    else
+    if (targetFormat != "aac" && targetFormat != "flac")
     {
         emit logMessage(QString("Ошибка: неизвестный целевой формат аудио '%1'").arg(targetFormat), LogCategory::APP,
                         LogLevel::Error);
@@ -1562,9 +1514,9 @@ void WorkflowManager::convertAudioIfNeeded()
         return;
     }
 
-    args << "-progress" << QDir::toNativeSeparators(m_ffmpegProgressFile);
-
-    args << m_audioConversionCurrentOutputPath;
+    const QStringList args =
+        AudioProcessor::buildConversionArgs(m_mainRuAudioPath, m_audioConversionCurrentOutputPath, targetFormat,
+                                            AppSettings::kDefaultAudioBitrateKbps, m_ffmpegProgressFile);
 
     m_progressTimer->disconnect();
     connect(m_progressTimer, &QTimer::timeout, this, &WorkflowManager::onAudioConversionProgress);
