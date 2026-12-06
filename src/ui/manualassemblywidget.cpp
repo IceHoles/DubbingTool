@@ -59,6 +59,10 @@ ManualAssemblyWidget::ManualAssemblyWidget(QWidget* parent)
                 probeVideoAudioTracks(path, false);
             });
 
+    ui->convertAudioFormatComboBox->setItemData(0, QStringLiteral("auto"));
+    ui->convertAudioFormatComboBox->setItemData(1, QStringLiteral("aac"));
+    ui->convertAudioFormatComboBox->setItemData(2, QStringLiteral("flac"));
+    ui->convertAudioFormatComboBox->setItemData(3, QStringLiteral("eac3"));
     ui->convertAudioFormatComboBox->setVisible(ui->convertAudioCheckBox->isChecked());
     updateChaptersUiVisibility();
 
@@ -352,10 +356,10 @@ void ManualAssemblyWidget::dragEnterEvent(QDragEnterEvent* event)
         static const QSet<QString> supportedExts = {
             QStringLiteral("mp4"),  QStringLiteral("mkv"),  QStringLiteral("m4v"),  QStringLiteral("mov"),
             QStringLiteral("ts"),   QStringLiteral("h264"), QStringLiteral("h265"), QStringLiteral("avc"),
-            QStringLiteral("hevc"), QStringLiteral("wav"),  QStringLiteral("flac"), QStringLiteral("aac"),
-            QStringLiteral("m4a"),  QStringLiteral("mka"),  QStringLiteral("ac3"),  QStringLiteral("eac3"),
-            QStringLiteral("opus"), QStringLiteral("ass"),  QStringLiteral("srt"),  QStringLiteral("xml"),
-            QStringLiteral("ttf"),  QStringLiteral("otf"),  QStringLiteral("ttc")};
+            QStringLiteral("hevc"), QStringLiteral("wav"),  QStringLiteral("w64"),  QStringLiteral("flac"),
+            QStringLiteral("aac"),  QStringLiteral("m4a"),  QStringLiteral("mka"),  QStringLiteral("ac3"),
+            QStringLiteral("eac3"), QStringLiteral("opus"), QStringLiteral("ass"),  QStringLiteral("srt"),
+            QStringLiteral("xml"),  QStringLiteral("ttf"),  QStringLiteral("otf"),  QStringLiteral("ttc")};
 
         for (const QUrl& url : event->mimeData()->urls())
         {
@@ -383,9 +387,9 @@ void ManualAssemblyWidget::dropEvent(QDropEvent* event)
     const QSet<QString> videoExts = {QStringLiteral("mp4"),  QStringLiteral("mkv"), QStringLiteral("m4v"),
                                      QStringLiteral("mov"),  QStringLiteral("ts"),  QStringLiteral("h264"),
                                      QStringLiteral("h265"), QStringLiteral("avc"), QStringLiteral("hevc")};
-    const QSet<QString> audioExts = {QStringLiteral("wav"),  QStringLiteral("flac"), QStringLiteral("aac"),
-                                     QStringLiteral("m4a"),  QStringLiteral("mka"),  QStringLiteral("ac3"),
-                                     QStringLiteral("eac3"), QStringLiteral("opus")};
+    const QSet<QString> audioExts = {QStringLiteral("wav"), QStringLiteral("w64"),  QStringLiteral("flac"),
+                                     QStringLiteral("aac"), QStringLiteral("m4a"),  QStringLiteral("mka"),
+                                     QStringLiteral("ac3"), QStringLiteral("eac3"), QStringLiteral("opus")};
     const QSet<QString> subExts = {QStringLiteral("ass"), QStringLiteral("srt")};
     const QSet<QString> fontExts = {QStringLiteral("ttf"), QStringLiteral("otf"), QStringLiteral("ttc")};
 
@@ -411,7 +415,7 @@ void ManualAssemblyWidget::dropEvent(QDropEvent* event)
         }
         else if (audioExts.contains(ext))
         {
-            if (ext == QLatin1String("wav"))
+            if (ext == QLatin1String("wav") || ext == QLatin1String("w64"))
             {
                 ui->russianAudioPathEdit->setText(path);
                 ui->includeRussianAudioCheckBox->setChecked(true);
@@ -510,7 +514,7 @@ void ManualAssemblyWidget::on_browseOriginalAudio_clicked()
 void ManualAssemblyWidget::on_browseRussianAudio_clicked()
 {
     if (browseForFile(ui->russianAudioPathEdit, "Выберите русскую аудиодорожку",
-                      "Аудиофайлы (*.wav *.aac *.flac *.m4a *.mka);;Все файлы (*)"))
+                      "Аудиофайлы (*.wav *.w64 *.eac3 *.aac *.flac *.m4a *.mka);;Все файлы (*)"))
     {
         ui->includeRussianAudioCheckBox->setChecked(true);
     }
@@ -674,14 +678,26 @@ QVariantMap ManualAssemblyWidget::getParameters() const
 
     if (params["convertAudio"].toBool())
     {
-        if (ui->convertAudioFormatComboBox->currentText() == "в AAC")
+        QString selectedFormat = ui->convertAudioFormatComboBox->currentData().toString();
+        if (selectedFormat.isEmpty())
         {
-            params["convertAudioFormat"] = "aac";
+            switch (ui->convertAudioFormatComboBox->currentIndex())
+            {
+            case 0:
+                selectedFormat = QStringLiteral("auto");
+                break;
+            case 1:
+                selectedFormat = QStringLiteral("aac");
+                break;
+            case 2:
+                selectedFormat = QStringLiteral("flac");
+                break;
+            default:
+                selectedFormat = QStringLiteral("eac3");
+                break;
+            }
         }
-        else
-        {
-            params["convertAudioFormat"] = "flac";
-        }
+        params["convertAudioFormat"] = selectedFormat;
     }
 
     params["workDir"] = ui->workDirEdit->text().trimmed();

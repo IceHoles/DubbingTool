@@ -114,14 +114,79 @@ void ManualAssembler::convertAudio()
     emit logMessage("Шаг 2: Конвертация аудио...", LogCategory::APP);
 
     const QString audioPath = m_params["russianAudioPath"].toString();
-    const QString targetFormat = m_params.value("convertAudioFormat", "aac").toString();
-    const bool isAac = (targetFormat == "aac");
+    const QString targetFormat = m_params.value("convertAudioFormat", QStringLiteral("aac")).toString();
+    if ((targetFormat == QLatin1String("eac3") || targetFormat == QLatin1String("auto")) &&
+        audioPath.endsWith(QLatin1String(".eac3"), Qt::CaseInsensitive))
+    {
+        emit logMessage(QStringLiteral("Аудио уже в формате E-AC-3, конвертация пропущена."), LogCategory::APP);
+        processSubtitlesAndAssemble();
+        return;
+    }
+    const AudioProbeInfo info = AudioProcessor::probeAudioInfo(audioPath, m_processRunner);
 
+    QString effectiveFormat = targetFormat;
+    int bitrateKbps = AppSettings::kDefaultAudioBitrateKbps;
+    int channels = 0;
+    int sampleRate = 0;
+
+    if (targetFormat == QLatin1String("auto"))
+    {
+        if (info.isPcm6Channel())
+        {
+            effectiveFormat = QStringLiteral("eac3");
+            bitrateKbps = AppSettings::kDefaultEac3BitrateKbps;
+            emit logMessage(QStringLiteral("Обнаружен 6-канальный PCM — кодирование для MKV в E-AC-3 5.1 640 kbps."),
+                            LogCategory::APP);
+        }
+        else
+        {
+            effectiveFormat = QStringLiteral("aac");
+            bitrateKbps = AppSettings::kDefaultAudioBitrateKbps;
+            channels = 2;
+            sampleRate = 48000;
+        }
+    }
+    else if (targetFormat == QLatin1String("eac3"))
+    {
+        if (info.isPcm6Channel())
+        {
+            effectiveFormat = QStringLiteral("eac3");
+            bitrateKbps = AppSettings::kDefaultEac3BitrateKbps;
+        }
+        else
+        {
+            const QString codecDesc = info.codecName.isEmpty() ? QStringLiteral("неизвестно") : info.codecName;
+            emit logMessage(QStringLiteral("E-AC-3 5.1 применяется только к 6-канальному PCM; обнаружено: %1, %2 "
+                                           "кан. Выполняется конвертация в AAC 2.0 320 kbps.")
+                                .arg(codecDesc)
+                                .arg(info.channels),
+                            LogCategory::APP, LogLevel::Warning);
+            effectiveFormat = QStringLiteral("aac");
+            bitrateKbps = AppSettings::kDefaultAudioBitrateKbps;
+            channels = 2;
+            sampleRate = 48000;
+        }
+    }
+    else if (targetFormat == QLatin1String("aac"))
+    {
+        effectiveFormat = QStringLiteral("aac");
+        bitrateKbps = AppSettings::kDefaultAudioBitrateKbps;
+        channels = 2;
+        sampleRate = 48000;
+    }
+    else if (targetFormat == QLatin1String("flac"))
+    {
+        effectiveFormat = QStringLiteral("flac");
+    }
+
+    const bool isAac = (effectiveFormat == QLatin1String("aac"));
     auto alreadyInTargetFormat = [&](const QString& path)
     {
         if (isAac)
-            return path.endsWith(".mka", Qt::CaseInsensitive);
-        return path.endsWith("." + targetFormat, Qt::CaseInsensitive);
+        {
+            return path.endsWith(QLatin1String(".mka"), Qt::CaseInsensitive);
+        }
+        return path.endsWith(QLatin1Char('.') + effectiveFormat, Qt::CaseInsensitive);
     };
 
     if (alreadyInTargetFormat(audioPath))
@@ -131,11 +196,11 @@ void ManualAssembler::convertAudio()
         return;
     }
 
-    const QString outputExtension = isAac ? "mka" : targetFormat;
+    const QString outputExtension = isAac ? QStringLiteral("mka") : effectiveFormat;
     const QString newAudioPath =
         QFileInfo(audioPath).dir().filePath(QFileInfo(audioPath).completeBaseName() + "_converted." + outputExtension);
 
-    m_audioProcessor->startConversion(audioPath, newAudioPath, targetFormat, AppSettings::kDefaultAudioBitrateKbps);
+    m_audioProcessor->startConversion(audioPath, newAudioPath, effectiveFormat, bitrateKbps, channels, sampleRate);
 }
 
 void ManualAssembler::onConversionFinished(bool success, const QString& outputPath)

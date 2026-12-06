@@ -16,7 +16,10 @@ class AudioProcessorTest : public QObject
 private slots:
     void initTestCase();
     void testBuildConversionArgsAac320k();
+    void testBuildConversionArgsAacStereo20();
+    void testBuildConversionArgsEac3_51();
     void testBuildConversionArgsFlac();
+    void testProbeAudioInfoVariants();
     void testNugenNamingAndFileHelpers();
     void testStartConversionWithFakeRunner();
     void testStartNormalizationWithFakeRunner();
@@ -48,6 +51,36 @@ void AudioProcessorTest::testBuildConversionArgsAac320k()
     QVERIFY(args.contains(QStringLiteral("-progress")));
 }
 
+void AudioProcessorTest::testBuildConversionArgsAacStereo20()
+{
+    const QStringList args =
+        AudioProcessor::buildConversionArgs(QStringLiteral("voice_51.wav"), QStringLiteral("voice_20.m4a"),
+                                            QStringLiteral("aac"), 320, QString(), 2, 48000);
+
+    QVERIFY(args.contains(QStringLiteral("-b:a")));
+    QCOMPARE(args.at(args.indexOf(QStringLiteral("-b:a")) + 1), QStringLiteral("320k"));
+    QVERIFY(args.contains(QStringLiteral("-ac")));
+    QCOMPARE(args.at(args.indexOf(QStringLiteral("-ac")) + 1), QStringLiteral("2"));
+    QVERIFY(args.contains(QStringLiteral("-ar")));
+    QCOMPARE(args.at(args.indexOf(QStringLiteral("-ar")) + 1), QStringLiteral("48000"));
+}
+
+void AudioProcessorTest::testBuildConversionArgsEac3_51()
+{
+    const QStringList args =
+        AudioProcessor::buildConversionArgs(QStringLiteral("voice_51.wav"), QStringLiteral("voice.eac3"),
+                                            QStringLiteral("eac3"), AppSettings::kDefaultEac3BitrateKbps);
+
+    QVERIFY(args.contains(QStringLiteral("-c:a")));
+    QCOMPARE(args.at(args.indexOf(QStringLiteral("-c:a")) + 1), QStringLiteral("eac3"));
+    QVERIFY(args.contains(QStringLiteral("-b:a")));
+    QCOMPARE(args.at(args.indexOf(QStringLiteral("-b:a")) + 1), QStringLiteral("640k"));
+    QVERIFY(args.contains(QStringLiteral("-ac")));
+    QCOMPARE(args.at(args.indexOf(QStringLiteral("-ac")) + 1), QStringLiteral("6"));
+    QVERIFY(args.contains(QStringLiteral("-ar")));
+    QCOMPARE(args.at(args.indexOf(QStringLiteral("-ar")) + 1), QStringLiteral("48000"));
+}
+
 void AudioProcessorTest::testBuildConversionArgsFlac()
 {
     const QString input = QStringLiteral("input.wav");
@@ -59,6 +92,38 @@ void AudioProcessorTest::testBuildConversionArgsFlac()
     const int idxCodec = args.indexOf(QStringLiteral("-c:a"));
     QCOMPARE(args.at(idxCodec + 1), QStringLiteral("flac"));
     QVERIFY(!args.contains(QStringLiteral("-b:a")));
+}
+
+void AudioProcessorTest::testProbeAudioInfoVariants()
+{
+    FakeProcessRunner fakeRunner;
+
+    // 6-channel PCM
+    fakeRunner.setCustomExecuteResponse(
+        QStringLiteral("ffprobe"), true,
+        QByteArrayLiteral(R"({"streams":[{"codec_name":"pcm_s24le","channels":6}],"format":{"duration":"1420.5"}})"));
+    AudioProbeInfo info = AudioProcessor::probeAudioInfo(QStringLiteral("voice_51.wav"), &fakeRunner);
+    QCOMPARE(info.codecName, QStringLiteral("pcm_s24le"));
+    QCOMPARE(info.channels, 6);
+    QVERIFY(qAbs(info.durationSec - 1420.5) < 0.01);
+    QVERIFY(info.isPcm6Channel());
+
+    // 2-channel PCM
+    fakeRunner.setCustomExecuteResponse(
+        QStringLiteral("ffprobe"), true,
+        QByteArrayLiteral(R"({"streams":[{"codec_name":"pcm_s16le","channels":2}],"format":{"duration":"60.0"}})"));
+    info = AudioProcessor::probeAudioInfo(QStringLiteral("voice_20.wav"), &fakeRunner);
+    QCOMPARE(info.channels, 2);
+    QVERIFY(!info.isPcm6Channel());
+
+    // 6-channel FLAC (not PCM)
+    fakeRunner.setCustomExecuteResponse(
+        QStringLiteral("ffprobe"), true,
+        QByteArrayLiteral(R"({"streams":[{"codec_name":"flac","channels":6}],"format":{"duration":"60.0"}})"));
+    info = AudioProcessor::probeAudioInfo(QStringLiteral("voice_51.flac"), &fakeRunner);
+    QCOMPARE(info.codecName, QStringLiteral("flac"));
+    QCOMPARE(info.channels, 6);
+    QVERIFY(!info.isPcm6Channel());
 }
 
 void AudioProcessorTest::testNugenNamingAndFileHelpers()

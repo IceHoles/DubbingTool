@@ -28,6 +28,7 @@ private slots:
     void testInputSameAsOutputAborts();
     void testFullRenderPipeline();
     void testParsePresetEmptyTemplateReturnsFalse();
+    void testParsePresetWithExternalWavAudio();
 };
 
 void ManualRendererTest::initTestCase()
@@ -230,6 +231,51 @@ void ManualRendererTest::testParsePresetEmptyTemplateReturnsFalse()
 
     QCOMPARE(renderer.parsePreset(QString(), outVideoArgs, outAudioArgs), false);
     QCOMPARE(renderer.parsePreset(QStringLiteral("ffmpeg"), outVideoArgs, outAudioArgs), false);
+}
+
+void ManualRendererTest::testParsePresetWithExternalWavAudio()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString wavPath = tempDir.filePath(QStringLiteral("voice_51.wav"));
+    QFile fWav(wavPath);
+    QVERIFY(fWav.open(QIODevice::WriteOnly));
+    fWav.write("RIFF_DUMMY");
+    fWav.close();
+
+    QVariantMap params;
+    params["useHardsub"] = false;
+    params["reencodeAudioAac"] = false; // external WAV should still encode directly to AAC 2.0 320k
+    params["inputMkv"] = tempDir.filePath(QStringLiteral("sample.mkv"));
+    params["outputMp4"] = tempDir.filePath(QStringLiteral("sample.mp4"));
+    params[QStringLiteral("externalAudioPath")] = wavPath;
+
+    ManualRenderer renderer(params, nullptr);
+
+    const QString presetTemplate =
+        QStringLiteral("ffmpeg -y -i %INPUT% -map 0:v:0 -c:v hevc_nvenc -map 0:a:m:language:rus -c:a copy %OUTPUT%");
+    QStringList outVideoArgs;
+    QStringList outAudioArgs;
+
+    QVERIFY(renderer.parsePreset(presetTemplate, outVideoArgs, outAudioArgs));
+
+    // AudioPass must read from external WAV and map 0:a:0, not language:rus from MKV
+    QVERIFY(outAudioArgs.contains(QFileInfo(wavPath).absoluteFilePath()));
+    QVERIFY(!outAudioArgs.contains(QStringLiteral("0:a:m:language:rus")));
+    QVERIFY(outAudioArgs.contains(QStringLiteral("-map")));
+    QCOMPARE(outAudioArgs.at(outAudioArgs.indexOf(QStringLiteral("-map")) + 1), QStringLiteral("0:a:0"));
+
+    // Must enforce AAC 2.0 320 kbps
+    QVERIFY(outAudioArgs.contains(QStringLiteral("-c:a")));
+    const QString codec = outAudioArgs.at(outAudioArgs.indexOf(QStringLiteral("-c:a")) + 1);
+    QVERIFY(codec == QStringLiteral("aac") || codec == QStringLiteral("aac_at"));
+    QVERIFY(outAudioArgs.contains(QStringLiteral("-b:a")));
+    QCOMPARE(outAudioArgs.at(outAudioArgs.indexOf(QStringLiteral("-b:a")) + 1), QStringLiteral("320k"));
+    QVERIFY(outAudioArgs.contains(QStringLiteral("-ac")));
+    QCOMPARE(outAudioArgs.at(outAudioArgs.indexOf(QStringLiteral("-ac")) + 1), QStringLiteral("2"));
+    QVERIFY(outAudioArgs.contains(QStringLiteral("-ar")));
+    QCOMPARE(outAudioArgs.at(outAudioArgs.indexOf(QStringLiteral("-ar")) + 1), QStringLiteral("48000"));
 }
 
 int main(int argc, char** argv)

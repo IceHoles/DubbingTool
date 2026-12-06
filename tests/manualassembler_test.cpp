@@ -22,6 +22,9 @@ private slots:
     void testSuggestOutputFileName();
     void testSanitizeOutputFileNameAndWorkDir();
     void testMkvmergeFailureLogsBufferedOutput();
+    void testAudioConversion6ChPcmUsesEac3640k();
+    void testAudioConversion2ChPcmRejectsEac3FallbackToAac();
+    void testAudioConversionPreEncodedEac3IsNotReencoded();
 };
 
 void ManualAssemblerTest::initTestCase()
@@ -351,6 +354,141 @@ void ManualAssemblerTest::testMkvmergeFailureLogsBufferedOutput()
         }
     }
     QVERIFY(foundBufferedError);
+}
+
+void ManualAssemblerTest::testAudioConversion6ChPcmUsesEac3640k()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString wavPath = tempDir.filePath(QStringLiteral("voice_51.wav"));
+
+    for (const QString& mode : {QStringLiteral("auto"), QStringLiteral("eac3")})
+    {
+        QVariantMap params;
+        params["videoPath"] = tempDir.filePath("video.mkv");
+        params["russianAudioPath"] = wavPath;
+        params["outputName"] = "result.mkv";
+        params["workDir"] = tempDir.path();
+        params["normalizeAudio"] = false;
+        params["convertAudio"] = true;
+        params["convertAudioFormat"] = mode;
+
+        FakeProcessRunner fakeRunner;
+        fakeRunner.setCustomExecuteResponse(
+            QStringLiteral("ffprobe"), true,
+            QByteArrayLiteral(R"({"streams":[{"codec_name":"pcm_s24le","channels":6}],"format":{"duration":"60.0"}})"));
+
+        ManualAssembler assembler(params, nullptr, &fakeRunner);
+        QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+        assembler.start();
+
+        QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+        QCOMPARE(spyFinished.takeFirst().at(0).toBool(), true);
+
+        const auto starts = fakeRunner.startInvocations();
+        QVERIFY(starts.size() >= 2);
+        const QStringList ffmpegArgs = starts.first().arguments;
+        QVERIFY(ffmpegArgs.contains(QStringLiteral("-c:a")));
+        QCOMPARE(ffmpegArgs.at(ffmpegArgs.indexOf(QStringLiteral("-c:a")) + 1), QStringLiteral("eac3"));
+        QVERIFY(ffmpegArgs.contains(QStringLiteral("-b:a")));
+        QCOMPARE(ffmpegArgs.at(ffmpegArgs.indexOf(QStringLiteral("-b:a")) + 1), QStringLiteral("640k"));
+        QVERIFY(ffmpegArgs.contains(QStringLiteral("-ac")));
+        QCOMPARE(ffmpegArgs.at(ffmpegArgs.indexOf(QStringLiteral("-ac")) + 1), QStringLiteral("6"));
+        QVERIFY(ffmpegArgs.contains(QStringLiteral("-ar")));
+        QCOMPARE(ffmpegArgs.at(ffmpegArgs.indexOf(QStringLiteral("-ar")) + 1), QStringLiteral("48000"));
+        QVERIFY(ffmpegArgs.last().endsWith(QStringLiteral(".eac3")));
+    }
+}
+
+void ManualAssemblerTest::testAudioConversion2ChPcmRejectsEac3FallbackToAac()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    QVariantMap params;
+    params["videoPath"] = tempDir.filePath("video.mkv");
+    params["russianAudioPath"] = tempDir.filePath("voice_20.wav");
+    params["outputName"] = "result.mkv";
+    params["workDir"] = tempDir.path();
+    params["normalizeAudio"] = false;
+    params["convertAudio"] = true;
+    params["convertAudioFormat"] = QStringLiteral("eac3");
+
+    FakeProcessRunner fakeRunner;
+    fakeRunner.setCustomExecuteResponse(
+        QStringLiteral("ffprobe"), true,
+        QByteArrayLiteral(R"({"streams":[{"codec_name":"pcm_s16le","channels":2}],"format":{"duration":"60.0"}})"));
+
+    ManualAssembler assembler(params, nullptr, &fakeRunner);
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+    QSignalSpy spyLog(&assembler, &ManualAssembler::logMessage);
+    assembler.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QCOMPARE(spyFinished.takeFirst().at(0).toBool(), true);
+
+    const auto starts = fakeRunner.startInvocations();
+    QVERIFY(starts.size() >= 2);
+    const QStringList ffmpegArgs = starts.first().arguments;
+    QVERIFY(!ffmpegArgs.contains(QStringLiteral("eac3")));
+    QVERIFY(ffmpegArgs.contains(QStringLiteral("-b:a")));
+    QCOMPARE(ffmpegArgs.at(ffmpegArgs.indexOf(QStringLiteral("-b:a")) + 1), QStringLiteral("320k"));
+    QVERIFY(ffmpegArgs.contains(QStringLiteral("-ac")));
+    QCOMPARE(ffmpegArgs.at(ffmpegArgs.indexOf(QStringLiteral("-ac")) + 1), QStringLiteral("2"));
+    QVERIFY(ffmpegArgs.contains(QStringLiteral("-ar")));
+    QCOMPARE(ffmpegArgs.at(ffmpegArgs.indexOf(QStringLiteral("-ar")) + 1), QStringLiteral("48000"));
+    QVERIFY(ffmpegArgs.last().endsWith(QStringLiteral(".mka")));
+
+    bool foundWarning = false;
+    for (const QList<QVariant>& entry : spyLog)
+    {
+        if (entry.at(2).value<LogLevel>() == LogLevel::Warning &&
+            entry.at(0).toString().contains(QStringLiteral("AAC 2.0 320 kbps")))
+        {
+            foundWarning = true;
+            break;
+        }
+    }
+    QVERIFY(foundWarning);
+}
+
+void ManualAssemblerTest::testAudioConversionPreEncodedEac3IsNotReencoded()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString eac3Path = tempDir.filePath(QStringLiteral("movie_51.eac3"));
+
+    for (const QString& mode : {QStringLiteral("auto"), QStringLiteral("eac3")})
+    {
+        QVariantMap params;
+        params["videoPath"] = tempDir.filePath("video.mkv");
+        params["russianAudioPath"] = eac3Path;
+        params["outputName"] = "result.mkv";
+        params["workDir"] = tempDir.path();
+        params["normalizeAudio"] = false;
+        params["convertAudio"] = true;
+        params["convertAudioFormat"] = mode;
+
+        FakeProcessRunner fakeRunner;
+        fakeRunner.setCustomExecuteResponse(
+            QStringLiteral("ffprobe"), true,
+            QByteArrayLiteral(R"({"streams":[{"codec_name":"eac3","channels":6}],"format":{"duration":"60.0"}})"));
+
+        ManualAssembler assembler(params, nullptr, &fakeRunner);
+        QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+        assembler.start();
+
+        QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+        QCOMPARE(spyFinished.takeFirst().at(0).toBool(), true);
+
+        // Must invoke only mkvmerge directly without re-encoding .eac3 through ffmpeg
+        const auto starts = fakeRunner.startInvocations();
+        QCOMPARE(starts.size(), 1);
+        QCOMPARE(starts.first().program, QStringLiteral("mkvmerge.exe"));
+        QVERIFY(starts.first().arguments.contains(eac3Path));
+    }
 }
 
 QTEST_MAIN(ManualAssemblerTest)

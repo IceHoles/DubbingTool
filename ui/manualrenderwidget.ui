@@ -73,6 +73,37 @@
         </item>
        </layout>
       </item>
+      <item row="2" column="0">
+       <widget class="QLabel" name="label_external_audio">
+        <property name="text">
+         <string>Внешнее аудио (WAV):</string>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="1">
+       <layout class="QHBoxLayout" name="horizontalLayout_external_audio">
+        <item>
+         <widget class="QLineEdit" name="externalAudioPathEdit">
+          <property name="toolTip">
+           <string>Необязательный исходный WAV/FLAC файл для прямого кодирования в AAC 2.0 320 kbps без двойного пережатия из MKV.</string>
+          </property>
+          <property name="placeholderText">
+           <string>Необязательно: исходный WAV/FLAC для AAC 2.0 320k без двойного перекодирования</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="browseExternalAudioButton">
+          <property name="toolTip">
+           <string>Выбрать внешний WAV/W64/FLAC для звуковой дорожки MP4.</string>
+          </property>
+          <property name="text">
+           <string>Обзор...</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
      </layout>
     </widget>
    </item>
@@ -167,10 +198,10 @@
      <item>
       <widget class="QCheckBox" name="reencodeAudioAac256CheckBox">
        <property name="toolTip">
-        <string>Принудительно пережимает аудиодорожку в AAC 320 kbps (через aac_at или aac), предотвращая рассинхрон.</string>
+        <string>Принудительно пережимает аудиодорожку в AAC 2.0 320 kbps (через aac_at или aac), предотвращая рассинхрон.</string>
        </property>
        <property name="text">
-        <string>Перекодировать аудио в AAC 320 kbps</string>
+        <string>Перекодировать аудио в AAC 2.0 320 kbps</string>
        </property>
        <property name="checked">
         <bool>true</bool>

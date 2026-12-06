@@ -77,6 +77,13 @@ bool FakeProcessRunner::executeAndWait(const QString& program, const QStringList
     if (base == QStringLiteral("ffprobe.exe") || base == QStringLiteral("ffprobe"))
     {
         if (arguments.contains(QStringLiteral("-show_entries")) &&
+            arguments.contains(QStringLiteral("stream=codec_name,channels")))
+        {
+            output = QByteArrayLiteral(
+                R"({"streams":[{"codec_name":"pcm_s16le","channels":2}],"format":{"duration":"120.5"}})");
+            return true;
+        }
+        if (arguments.contains(QStringLiteral("-show_entries")) &&
             arguments.contains(QStringLiteral("stream=bit_rate")))
         {
             output = QByteArrayLiteral(R"({"streams":[{"bit_rate":"4000000"}]})");

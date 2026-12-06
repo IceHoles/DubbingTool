@@ -117,6 +117,23 @@ ManualRenderWidget::ManualRenderWidget(QWidget* parent) : QWidget(parent), ui(ne
             });
     connect(ui->chapterTimingsButton, &QPushButton::clicked, this,
             [this]() { emit chapterTimingsRequested(chapterTimingSourcePath()); });
+    connect(ui->browseExternalAudioButton, &QPushButton::clicked, this,
+            [this]()
+            {
+                QSettings settings;
+                QString lastDir = settings.value("ui/lastBrowseDir").toString();
+                if (lastDir.isEmpty() && !ui->externalAudioPathEdit->text().isEmpty())
+                {
+                    lastDir = QFileInfo(ui->externalAudioPathEdit->text()).absolutePath();
+                }
+                const QString path = QFileDialog::getOpenFileName(this, "Выберите внешнее аудио", lastDir,
+                                                                  "Аудиофайлы (*.wav *.w64 *.flac);;Все файлы (*)");
+                if (!path.isEmpty())
+                {
+                    settings.setValue("ui/lastBrowseDir", QFileInfo(path).absolutePath());
+                    ui->externalAudioPathEdit->setText(path);
+                }
+            });
 
     updateHardsubOptions();
 }
@@ -165,7 +182,8 @@ void ManualRenderWidget::dragEnterEvent(QDragEnterEvent* event)
     if (event->mimeData()->hasUrls())
     {
         static const QSet<QString> supportedExts = {QStringLiteral("mkv"), QStringLiteral("mp4"), QStringLiteral("ass"),
-                                                    QStringLiteral("srt"), QStringLiteral("xml")};
+                                                    QStringLiteral("srt"), QStringLiteral("xml"), QStringLiteral("wav"),
+                                                    QStringLiteral("w64"), QStringLiteral("flac")};
         for (const QUrl& url : event->mimeData()->urls())
         {
             if (url.isLocalFile())
@@ -207,6 +225,10 @@ void ManualRenderWidget::dropEvent(QDropEvent* event)
         else if (ext == QLatin1String("xml"))
         {
             ui->chaptersExternalPathManualEdit->setText(path);
+        }
+        else if (ext == QLatin1String("wav") || ext == QLatin1String("w64") || ext == QLatin1String("flac"))
+        {
+            ui->externalAudioPathEdit->setText(path);
         }
     }
     event->acceptProposedAction();
@@ -327,6 +349,7 @@ QVariantMap ManualRenderWidget::getParameters() const
     params["chaptersExternalPath"] = ui->chaptersExternalPathManualEdit->text().trimmed();
     params["transferEmbeddedChapters"] = ui->transferEmbeddedChaptersCheckBox->isChecked();
     params[QStringLiteral("reencodeAudioAac")] = ui->reencodeAudioAac256CheckBox->isChecked();
+    params[QStringLiteral("externalAudioPath")] = ui->externalAudioPathEdit->text().trimmed();
 
     if (useHardsub)
     {

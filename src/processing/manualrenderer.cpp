@@ -92,6 +92,34 @@ void applyForcedAacAudioArgs(QStringList& args, const QString& bitrate)
         args.insert(outIdx, bitrate);
         args.insert(outIdx, QLatin1String("-b:a"));
     }
+
+    auto upsertOptionBeforeOutput = [&](const QString& flag, const QString& value)
+    {
+        const qsizetype idx = args.indexOf(flag);
+        if (idx >= 0)
+        {
+            if (idx + 1 < args.size())
+            {
+                args[idx + 1] = value;
+            }
+            else
+            {
+                args.append(value);
+            }
+        }
+        else
+        {
+            const qsizetype insertPos = args.size() - 1;
+            if (insertPos >= 0)
+            {
+                args.insert(insertPos, value);
+                args.insert(insertPos, flag);
+            }
+        }
+    };
+
+    upsertOptionBeforeOutput(QStringLiteral("-ac"), QStringLiteral("2"));
+    upsertOptionBeforeOutput(QStringLiteral("-ar"), QStringLiteral("48000"));
 }
 } // namespace
 
@@ -323,7 +351,18 @@ bool ManualRenderer::parsePreset(const QString& commandTemplate, QStringList& ou
     outVideoArgs.clear();
     outAudioArgs.clear();
 
-    outAudioArgs << "-y" << "-hide_banner" << "-i" << m_actualInputMkv << "-vn";
+    const QString externalAudioPath = m_params.value(QStringLiteral("externalAudioPath")).toString().trimmed();
+    const bool hasExternalAudio = !externalAudioPath.isEmpty();
+    if (hasExternalAudio && !QFileInfo::exists(externalAudioPath))
+    {
+        emit logMessage(QStringLiteral("Ошибка: внешний аудиофайл не найден: ") + externalAudioPath, LogCategory::APP,
+                        LogLevel::Error);
+        return false;
+    }
+
+    const QString audioInputPath =
+        hasExternalAudio ? QFileInfo(externalAudioPath).absoluteFilePath() : m_actualInputMkv;
+    outAudioArgs << "-y" << "-hide_banner" << "-i" << audioInputPath << "-vn";
 
     bool isAudioMapFound = false;
 
@@ -343,8 +382,11 @@ bool ManualRenderer::parsePreset(const QString& commandTemplate, QStringList& ou
         }
         else if (arg == "-map" && i + 1 < rawArgs.size() && rawArgs.at(i + 1).contains(":a"))
         {
-            outAudioArgs << arg << rawArgs.at(i + 1);
-            isAudioMapFound = true;
+            if (!hasExternalAudio)
+            {
+                outAudioArgs << arg << rawArgs.at(i + 1);
+                isAudioMapFound = true;
+            }
             i++;
         }
         else if (arg == "-vf" || arg == "-filter:v")
@@ -404,17 +446,25 @@ bool ManualRenderer::parsePreset(const QString& commandTemplate, QStringList& ou
 
     outVideoArgs.insert(outVideoArgs.size() - 1, "-an"); // Отключаем звук в видео
 
-    if (!isAudioMapFound)
+    if (hasExternalAudio)
+    {
+        outAudioArgs << "-map" << "0:a:0";
+        emit logMessage(QStringLiteral("MP4 аудио: прямое кодирование в AAC 2.0 320 kbps из внешнего файла (без "
+                                       "двойного перекодирования): ") +
+                            QFileInfo(externalAudioPath).fileName(),
+                        LogCategory::APP);
+    }
+    else if (!isAudioMapFound)
     {
         outAudioArgs << "-map" << "0:a:0";
     }
 
-    if (m_params.value(QStringLiteral("reencodeAudioAac"), true).toBool())
+    outAudioArgs << m_tempAudioM4a;
+
+    if (hasExternalAudio || m_params.value(QStringLiteral("reencodeAudioAac"), true).toBool())
     {
         applyForcedAacAudioArgs(outAudioArgs, AppSettings::defaultAudioBitrateArg());
     }
-
-    outAudioArgs << m_tempAudioM4a;
 
     return true;
 }

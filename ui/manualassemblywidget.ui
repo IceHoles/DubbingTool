@@ -278,12 +278,22 @@
           </property>
           <item>
            <property name="text">
-            <string>в AAC</string>
+            <string>Авто (AAC 320k / E-AC-3 5.1)</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>в AAC (2.0, 320k)</string>
            </property>
           </item>
           <item>
            <property name="text">
             <string>во FLAC</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>в E-AC-3 5.1 (640k)</string>
            </property>
           </item>
          </widget>

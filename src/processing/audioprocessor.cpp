@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -137,8 +138,48 @@ void AudioProcessor::terminateNugenAmbProcess()
                                                    QStringLiteral("NUGEN Audio AMB.exe"), QStringLiteral("/T")});
 }
 
+AudioProbeInfo AudioProcessor::probeAudioInfo(const QString& audioPath, IProcessRunner* runner)
+{
+    AudioProbeInfo info;
+    const QString ffprobePath = AppSettings::instance().ffprobePath();
+    if (ffprobePath.isEmpty() || !runner || audioPath.isEmpty())
+    {
+        return info;
+    }
+
+    const QStringList ffprobeArgs = {QStringLiteral("-v"),
+                                     QStringLiteral("error"),
+                                     QStringLiteral("-select_streams"),
+                                     QStringLiteral("a:0"),
+                                     QStringLiteral("-show_entries"),
+                                     QStringLiteral("stream=codec_name,channels"),
+                                     QStringLiteral("-show_entries"),
+                                     QStringLiteral("format=duration"),
+                                     QStringLiteral("-print_format"),
+                                     QStringLiteral("json"),
+                                     audioPath};
+    QByteArray jsonData;
+    if (runner->executeAndWait(ffprobePath, ffprobeArgs, jsonData) && !jsonData.isEmpty())
+    {
+        const QJsonObject root = QJsonDocument::fromJson(jsonData).object();
+        const QJsonObject format = root[QStringLiteral("format")].toObject();
+        const QJsonValue durVal = format[QStringLiteral("duration")];
+        info.durationSec = durVal.isString() ? durVal.toString().toDouble() : durVal.toDouble();
+
+        const QJsonArray streams = root[QStringLiteral("streams")].toArray();
+        if (!streams.isEmpty())
+        {
+            const QJsonObject stream = streams.first().toObject();
+            info.codecName = stream[QStringLiteral("codec_name")].toString();
+            info.channels = stream[QStringLiteral("channels")].toInt();
+        }
+    }
+    return info;
+}
+
 QStringList AudioProcessor::buildConversionArgs(const QString& inputAudio, const QString& outputAudio,
-                                                const QString& format, int bitrateKbps, const QString& progressLogPath)
+                                                const QString& format, int bitrateKbps, const QString& progressLogPath,
+                                                int channels, int sampleRate)
 {
     QStringList args;
     args << QStringLiteral("-y") << QStringLiteral("-i") << inputAudio;
@@ -154,6 +195,20 @@ QStringList AudioProcessor::buildConversionArgs(const QString& inputAudio, const
             args << QStringLiteral("-c:a") << QStringLiteral("aac");
         }
         args << QStringLiteral("-b:a") << QString::number(bitrateKbps) + QStringLiteral("k");
+        if (channels > 0)
+        {
+            args << QStringLiteral("-ac") << QString::number(channels);
+        }
+        if (sampleRate > 0)
+        {
+            args << QStringLiteral("-ar") << QString::number(sampleRate);
+        }
+    }
+    else if (format.compare(QStringLiteral("eac3"), Qt::CaseInsensitive) == 0)
+    {
+        args << QStringLiteral("-c:a") << QStringLiteral("eac3") << QStringLiteral("-b:a")
+             << QString::number(bitrateKbps) + QStringLiteral("k") << QStringLiteral("-ac") << QStringLiteral("6")
+             << QStringLiteral("-ar") << QStringLiteral("48000");
     }
     else if (format.compare(QStringLiteral("flac"), Qt::CaseInsensitive) == 0)
     {
@@ -171,22 +226,7 @@ QStringList AudioProcessor::buildConversionArgs(const QString& inputAudio, const
 
 double AudioProcessor::probeAudioDuration(const QString& audioPath)
 {
-    const QString ffprobePath = AppSettings::instance().ffprobePath();
-    if (ffprobePath.isEmpty() || !m_runner)
-    {
-        return 0.0;
-    }
-
-    const QStringList ffprobeArgs = {QStringLiteral("-v"),           QStringLiteral("error"),
-                                     QStringLiteral("-show_format"), QStringLiteral("-print_format"),
-                                     QStringLiteral("json"),         audioPath};
-    QByteArray jsonData;
-    if (m_runner->executeAndWait(ffprobePath, ffprobeArgs, jsonData) && !jsonData.isEmpty())
-    {
-        const QJsonObject format = QJsonDocument::fromJson(jsonData).object()[QStringLiteral("format")].toObject();
-        return format[QStringLiteral("duration")].toString().toDouble();
-    }
-    return 0.0;
+    return probeAudioInfo(audioPath, m_runner).durationSec;
 }
 
 void AudioProcessor::cleanupProgressFile()
@@ -267,14 +307,15 @@ bool AudioProcessor::startNormalization(const QString& inputWav)
 }
 
 bool AudioProcessor::startConversion(const QString& inputAudio, const QString& outputAudio, const QString& format,
-                                     int bitrateKbps)
+                                     int bitrateKbps, int channels, int sampleRate)
 {
     m_state = State::Converting;
     m_currentInputAudio = inputAudio;
     m_currentOutputAudio = outputAudio;
 
     emit logMessage(QStringLiteral("Определение длительности аудиофайла..."), LogCategory::APP);
-    m_sourceAudioDurationS = probeAudioDuration(inputAudio);
+    const AudioProbeInfo probeInfo = probeAudioInfo(inputAudio, m_runner);
+    m_sourceAudioDurationS = probeInfo.durationSec;
     if (m_sourceAudioDurationS > 0.0)
     {
         emit logMessage(QStringLiteral("Длительность: %1 секунд.").arg(m_sourceAudioDurationS), LogCategory::APP);
@@ -290,7 +331,8 @@ bool AudioProcessor::startConversion(const QString& inputAudio, const QString& o
     m_progressLogPath =
         QDir::temp().filePath(QStringLiteral("dt_audio_progress_%1.log").arg(QRandomGenerator::global()->generate()));
 
-    const QStringList args = buildConversionArgs(inputAudio, outputAudio, format, bitrateKbps, m_progressLogPath);
+    const QStringList args =
+        buildConversionArgs(inputAudio, outputAudio, format, bitrateKbps, m_progressLogPath, channels, sampleRate);
 
     emit progressUpdated(0, QStringLiteral("Конвертация аудио"));
 
@@ -350,14 +392,15 @@ bool AudioProcessor::normalizeNugenAmb(const QString& inputWav, QString& outputW
 }
 
 bool AudioProcessor::convertAudio(const QString& inputAudio, const QString& outputAudio, const QString& format,
-                                  int bitrateKbps)
+                                  int bitrateKbps, int channels, int sampleRate)
 {
     if (!m_runner)
     {
         return false;
     }
 
-    const QStringList args = buildConversionArgs(inputAudio, outputAudio, format, bitrateKbps);
+    const QStringList args =
+        buildConversionArgs(inputAudio, outputAudio, format, bitrateKbps, QString(), channels, sampleRate);
     QByteArray output;
     return m_runner->executeAndWait(AppSettings::instance().ffmpegPath(), args, output);
 }

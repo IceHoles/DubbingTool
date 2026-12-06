@@ -58,6 +58,7 @@ private:
 
 public:
     static constexpr int kDefaultAudioBitrateKbps = 320;
+    static constexpr int kDefaultEac3BitrateKbps = 640;
     static QString defaultAudioBitrateArg()
     {
         return QStringLiteral("320k");

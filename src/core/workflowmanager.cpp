@@ -1207,7 +1207,7 @@ void WorkflowManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
 
             const QStringList args = AudioProcessor::buildConversionArgs(
                 m_mainRuAudioPath, m_audioConversionCurrentOutputPath, QStringLiteral("aac"),
-                AppSettings::kDefaultAudioBitrateKbps, m_ffmpegProgressFile);
+                AppSettings::kDefaultAudioBitrateKbps, m_ffmpegProgressFile, 2, 48000);
 
             m_progressTimer->disconnect();
             connect(m_progressTimer, &QTimer::timeout, this, &WorkflowManager::onAudioConversionProgress);
@@ -1473,16 +1473,53 @@ void WorkflowManager::convertAudioIfNeeded()
     QString targetFormat = m_template.targetAudioFormat;
     emit logMessage(QString("Целевой формат аудио: %1").arg(targetFormat), LogCategory::APP);
 
-    const bool isAac = (targetFormat == "aac");
+    if (targetFormat == QLatin1String("eac3") &&
+        m_mainRuAudioPath.endsWith(QLatin1String(".eac3"), Qt::CaseInsensitive))
+    {
+        emit logMessage(QStringLiteral("Аудио уже в формате E-AC-3 — оставляем его для MKV и кодируем AAC 2.0 320 "
+                                       "kbps для MP4."),
+                        LogCategory::APP);
+        m_currentStep = Step::ConvertingAudio;
+        m_finalAudioPath = m_mainRuAudioPath;
+        m_finalAudioMp4Path = m_paths->convertedRuAudio(QStringLiteral("m4a"));
+        m_audioConversionNeedsSecondPass = false;
+        m_audioConversionCurrentOutputPath = m_finalAudioMp4Path;
+        m_ffmpegProgressFile = QDir(m_paths->sourcesPath).filePath(QStringLiteral("ffmpeg_progress.log"));
+
+        const QStringList args = AudioProcessor::buildConversionArgs(
+            m_mainRuAudioPath, m_audioConversionCurrentOutputPath, QStringLiteral("aac"),
+            AppSettings::kDefaultAudioBitrateKbps, m_ffmpegProgressFile, 2, 48000);
+        m_progressTimer->disconnect();
+        connect(m_progressTimer, &QTimer::timeout, this, &WorkflowManager::onAudioConversionProgress);
+        m_progressTimer->start(500);
+        m_processManager->startProcess(m_ffmpegPath, args);
+        return;
+    }
+
+    const AudioProbeInfo probeInfo = AudioProcessor::probeAudioInfo(m_mainRuAudioPath, m_processManager);
+    QString effectiveFormat = targetFormat;
+    if (targetFormat == QLatin1String("eac3") && !probeInfo.isPcm6Channel())
+    {
+        const QString codecDesc = probeInfo.codecName.isEmpty() ? QStringLiteral("неизвестно") : probeInfo.codecName;
+        emit logMessage(QStringLiteral("E-AC-3 5.1 применяется только к 6-канальному PCM; обнаружено: %1, %2 "
+                                       "кан. Переключение на AAC 2.0 320 kbps.")
+                            .arg(codecDesc)
+                            .arg(probeInfo.channels),
+                        LogCategory::APP, LogLevel::Warning);
+        effectiveFormat = QStringLiteral("aac");
+    }
+
+    const bool isAac = (effectiveFormat == QLatin1String("aac"));
+    const bool isEac3 = (effectiveFormat == QLatin1String("eac3"));
 
     auto alreadyInTargetFormat = [&](const QString& path)
     {
         if (isAac)
             return path.endsWith(".mka", Qt::CaseInsensitive);
-        return path.endsWith("." + targetFormat, Qt::CaseInsensitive);
+        return path.endsWith("." + effectiveFormat, Qt::CaseInsensitive);
     };
 
-    if (!isAac && alreadyInTargetFormat(m_mainRuAudioPath))
+    if (!isAac && !isEac3 && alreadyInTargetFormat(m_mainRuAudioPath))
     {
         emit logMessage("Аудиофайл уже в целевом формате. Конвертация не требуется.", LogCategory::APP);
         m_finalAudioPath = m_mainRuAudioPath;
@@ -1494,29 +1531,34 @@ void WorkflowManager::convertAudioIfNeeded()
     }
 
     m_currentStep = Step::ConvertingAudio;
-    // Для AAC кодируем отдельно в два контейнера:
-    // - mka для mkvmerge (финальный MKV)
-    // - m4a для MP4Box (финальный MP4)
-    const QString outputExtension = isAac ? "mka" : targetFormat;
+    // Для AAC и E-AC-3 5.1 кодируем отдельно в два контейнера из исходного WAV:
+    // - mka / eac3 для mkvmerge (финальный MKV)
+    // - m4a (AAC 2.0 320k) для MP4Box (финальный MP4, без двойного перекодирования)
+    const QString outputExtension = isAac ? QStringLiteral("mka") : effectiveFormat;
     m_finalAudioPath = m_paths->convertedRuAudio(outputExtension);
-    m_finalAudioMp4Path = isAac ? m_paths->convertedRuAudio("m4a") : QString();
-    m_audioConversionNeedsSecondPass = isAac;
+    m_finalAudioMp4Path = (isAac || isEac3) ? m_paths->convertedRuAudio("m4a") : QString();
+    m_audioConversionNeedsSecondPass = (isAac || isEac3);
     m_audioConversionCurrentOutputPath = m_finalAudioPath;
-    emit logMessage(QString("Запуск конвертации в %1...").arg(targetFormat.toUpper()), LogCategory::APP);
+    emit logMessage(QString("Запуск конвертации в %1...").arg(effectiveFormat.toUpper()), LogCategory::APP);
 
     m_ffmpegProgressFile = QDir(m_paths->sourcesPath).filePath("ffmpeg_progress.log");
 
-    if (targetFormat != "aac" && targetFormat != "flac")
+    if (effectiveFormat != QLatin1String("aac") && effectiveFormat != QLatin1String("flac") &&
+        effectiveFormat != QLatin1String("eac3"))
     {
-        emit logMessage(QString("Ошибка: неизвестный целевой формат аудио '%1'").arg(targetFormat), LogCategory::APP,
+        emit logMessage(QString("Ошибка: неизвестный целевой формат аудио '%1'").arg(effectiveFormat), LogCategory::APP,
                         LogLevel::Error);
         emit workflowAborted();
         return;
     }
 
+    const int bitrateKbps = isEac3 ? AppSettings::kDefaultEac3BitrateKbps : AppSettings::kDefaultAudioBitrateKbps;
+    const int channels = isEac3 ? 6 : (isAac ? 2 : 0);
+    const int sampleRate = (isEac3 || isAac) ? 48000 : 0;
+
     const QStringList args =
-        AudioProcessor::buildConversionArgs(m_mainRuAudioPath, m_audioConversionCurrentOutputPath, targetFormat,
-                                            AppSettings::kDefaultAudioBitrateKbps, m_ffmpegProgressFile);
+        AudioProcessor::buildConversionArgs(m_mainRuAudioPath, m_audioConversionCurrentOutputPath, effectiveFormat,
+                                            bitrateKbps, m_ffmpegProgressFile, channels, sampleRate);
 
     m_progressTimer->disconnect();
     connect(m_progressTimer, &QTimer::timeout, this, &WorkflowManager::onAudioConversionProgress);
@@ -1874,7 +1916,9 @@ void WorkflowManager::startMp4MuxPipeline()
         QFileInfo::exists(finalAudio) &&
         (finalAudio.endsWith(".m4a", Qt::CaseInsensitive) || finalAudio.endsWith(".aac", Qt::CaseInsensitive));
 
-    if (m_template.targetAudioFormat == "aac" && canUseExternalAudio)
+    const bool usesExternalM4aForMp4 =
+        (m_template.targetAudioFormat == QLatin1String("aac") || m_template.targetAudioFormat == QLatin1String("eac3"));
+    if (usesExternalM4aForMp4 && canUseExternalAudio)
     {
         m_useExternalAudioForMp4Mux = true;
         m_mp4AudioReady = true;

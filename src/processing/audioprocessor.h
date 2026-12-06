@@ -10,6 +10,18 @@
 
 class QTimer;
 
+struct AudioProbeInfo
+{
+    double durationSec = 0.0;
+    QString codecName;
+    int channels = 0;
+
+    bool isPcm6Channel() const
+    {
+        return codecName.startsWith(QLatin1String("pcm_"), Qt::CaseInsensitive) && channels == 6;
+    }
+};
+
 class AudioProcessor : public QObject
 {
     Q_OBJECT
@@ -29,13 +41,13 @@ public:
     bool startNormalization(const QString& inputWav);
     bool startConversion(const QString& inputAudio, const QString& outputAudio,
                          const QString& format = QStringLiteral("aac"),
-                         int bitrateKbps = AppSettings::kDefaultAudioBitrateKbps);
+                         int bitrateKbps = AppSettings::kDefaultAudioBitrateKbps, int channels = 0, int sampleRate = 0);
 
     // Synchronous operations
     bool normalizeNugenAmb(const QString& inputWav, QString& outputWav);
     bool convertAudio(const QString& inputAudio, const QString& outputAudio,
                       const QString& format = QStringLiteral("aac"),
-                      int bitrateKbps = AppSettings::kDefaultAudioBitrateKbps);
+                      int bitrateKbps = AppSettings::kDefaultAudioBitrateKbps, int channels = 0, int sampleRate = 0);
 
     // State & control
     State state() const
@@ -57,10 +69,12 @@ public:
     }
 
     // Static utilities
+    static AudioProbeInfo probeAudioInfo(const QString& audioPath, IProcessRunner* runner);
     static QStringList buildConversionArgs(const QString& inputAudio, const QString& outputAudio,
                                            const QString& format = QStringLiteral("aac"),
                                            int bitrateKbps = AppSettings::kDefaultAudioBitrateKbps,
-                                           const QString& progressLogPath = QString());
+                                           const QString& progressLogPath = QString(), int channels = 0,
+                                           int sampleRate = 0);
     static QString getTempNugenWavPath(const QString& inputWav);
     static QString getCorrectedNugenWavPath(const QString& inputWav);
     static QString getFinalCorrectedWavPath(const QString& inputWav);
