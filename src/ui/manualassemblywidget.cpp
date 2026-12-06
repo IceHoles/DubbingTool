@@ -7,6 +7,8 @@
 #include "trackselectordialog.h"
 #include "ui_manualassemblywidget.h"
 
+#include <QDesktopServices>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
@@ -794,11 +796,69 @@ void ManualAssemblyWidget::on_assembleButton_clicked()
 
 void ManualAssemblyWidget::on_browseWorkDirButton_clicked()
 {
-    QString dir = QFileDialog::getExistingDirectory(this, "Выберите рабочую папку");
+    QSettings settings;
+    QString startDir = settings.value("ui/lastBrowseDir").toString();
+    if (startDir.isEmpty())
+    {
+        const QString currentWorkDir = ui->workDirEdit->text().trimmed();
+        if (!currentWorkDir.isEmpty())
+        {
+            startDir = currentWorkDir;
+        }
+        else
+        {
+            const QString videoPath = ui->videoPathEdit->text().trimmed();
+            if (!videoPath.isEmpty())
+            {
+                startDir = QFileInfo(videoPath).absolutePath();
+            }
+        }
+    }
+
+    const QString dir = QFileDialog::getExistingDirectory(this, "Выберите рабочую папку", startDir);
     if (!dir.isEmpty())
     {
         ui->workDirEdit->setText(dir);
+        settings.setValue("ui/lastBrowseDir", dir);
     }
+}
+
+void ManualAssemblyWidget::on_openWorkDirButton_clicked()
+{
+    QString targetDir;
+    const QString workDir = ui->workDirEdit->text().trimmed();
+    if (!workDir.isEmpty() && QDir(workDir).exists())
+    {
+        targetDir = workDir;
+    }
+    else
+    {
+        const QString videoPath = ui->videoPathEdit->text().trimmed();
+        const QString videoDir = videoPath.isEmpty() ? QString() : QFileInfo(videoPath).absolutePath();
+        if (!videoDir.isEmpty() && QDir(videoDir).exists())
+        {
+            targetDir = videoDir;
+        }
+        else
+        {
+            const QString rusPath = ui->russianAudioPathEdit->text().trimmed();
+            const QString rusDir = rusPath.isEmpty() ? QString() : QFileInfo(rusPath).absolutePath();
+            if (!rusDir.isEmpty() && QDir(rusDir).exists())
+            {
+                targetDir = rusDir;
+            }
+        }
+    }
+
+    if (targetDir.isEmpty())
+    {
+        QMessageBox::information(this, "Открыть папку",
+                                 "Не удалось определить существующую папку сохранения. Укажите путь сохранения "
+                                 "или выберите видео/аудио файл.");
+        return;
+    }
+
+    QDesktopServices::openUrl(QUrl::fromLocalFile(targetDir));
 }
 
 void ManualAssemblyWidget::on_browseChaptersXmlManualAssemblyButton_clicked()

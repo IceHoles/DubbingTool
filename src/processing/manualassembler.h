@@ -7,6 +7,7 @@
 
 #include <QObject>
 #include <QProcess>
+#include <QStringList>
 #include <QVariantMap>
 
 class IProcessRunner;
@@ -30,6 +31,7 @@ public:
     }
 
     static QString suggestOutputFileName(const QString& videoPath);
+    static QString sanitizeOutputFileName(const QString& outputName);
 
 public slots:
     void cancelOperation();
@@ -69,6 +71,7 @@ private:
     bool m_finishedEmitted = false;
 
     QString m_finalMkvPath;
+    QStringList m_lastMkvmergeLines;
 };
 
 #endif // MANUALASSEMBLER_H

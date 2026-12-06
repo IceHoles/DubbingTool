@@ -374,9 +374,9 @@ MainWindow::~MainWindow()
 
 void MainWindow::logMessage(const QString& message, LogCategory category, LogLevel level)
 {
-    // Filter for UI display
+    // Filter for UI display (always show warnings and errors regardless of category filter)
     const auto& enabledCategories = AppSettings::instance().enabledLogCategories();
-    if (!enabledCategories.contains(category))
+    if (level != LogLevel::Error && level != LogLevel::Warning && !enabledCategories.contains(category))
     {
         return;
     }

@@ -20,6 +20,8 @@ private slots:
     void testMkvmergeWarningExitCode1Succeeds();
     void testAudioConversionUses320k();
     void testSuggestOutputFileName();
+    void testSanitizeOutputFileNameAndWorkDir();
+    void testMkvmergeFailureLogsBufferedOutput();
 };
 
 void ManualAssemblerTest::initTestCase()
@@ -236,6 +238,119 @@ void ManualAssemblerTest::testSuggestOutputFileName()
 
     // Empty path
     QCOMPARE(ManualAssembler::suggestOutputFileName(QString()), QString());
+}
+
+void ManualAssemblerTest::testSanitizeOutputFileNameAndWorkDir()
+{
+    QCOMPARE(ManualAssembler::sanitizeOutputFileName(QStringLiteral("Re:Zero - 05.mkv")),
+             QStringLiteral("Re Zero - 05.mkv"));
+    QCOMPARE(ManualAssembler::sanitizeOutputFileName(QStringLiteral("some/nested/dir/Title: 01.mkv")),
+             QStringLiteral("Title 01.mkv"));
+    QCOMPARE(ManualAssembler::sanitizeOutputFileName(QStringLiteral("C:\\other\\dir\\Anime?02*.mkv")),
+             QStringLiteral("Anime 02 .mkv"));
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString nestedWorkDir = tempDir.filePath(QStringLiteral("sub/output_folder"));
+    QVERIFY(!QDir(nestedWorkDir).exists());
+
+    QVariantMap params;
+    params["videoPath"] = tempDir.filePath(QStringLiteral("sample.mkv"));
+    params["outputName"] = QStringLiteral("other/folder/Re:Zero - 05.mkv");
+    params["workDir"] = nestedWorkDir;
+    params["normalizeAudio"] = false;
+    params["convertAudio"] = false;
+
+    FakeProcessRunner fakeRunner;
+    ManualAssembler assembler(params, nullptr, &fakeRunner);
+
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+    QSignalSpy spyLog(&assembler, &ManualAssembler::logMessage);
+    assembler.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QCOMPARE(spyFinished.takeFirst().at(0).toBool(), true);
+    QVERIFY(QDir(nestedWorkDir).exists());
+
+    const auto starts = fakeRunner.startInvocations();
+    QVERIFY(!starts.isEmpty());
+    const QStringList args = starts.last().arguments;
+    const int idxOut = args.indexOf(QStringLiteral("-o"));
+    QVERIFY(idxOut >= 0 && idxOut + 1 < args.size());
+    const QString expectedOut = QDir(nestedWorkDir).filePath(QStringLiteral("Re Zero - 05.mkv"));
+    QCOMPARE(args.at(idxOut + 1), expectedOut);
+
+    bool foundSuccessWithPath = false;
+    for (const QList<QVariant>& entry : spyLog)
+    {
+        if (entry.at(2).value<LogLevel>() == LogLevel::Success &&
+            entry.at(0).toString().contains(QDir::toNativeSeparators(expectedOut)))
+        {
+            foundSuccessWithPath = true;
+            break;
+        }
+    }
+    QVERIFY(foundSuccessWithPath);
+
+    // Fallback to russianAudioPath directory when workDir and videoPath are empty
+    QVariantMap audioOnlyParams;
+    const QString audioSubDir = tempDir.filePath(QStringLiteral("audio_dir"));
+    QVERIFY(QDir().mkpath(audioSubDir));
+    audioOnlyParams["russianAudioPath"] = QDir(audioSubDir).filePath(QStringLiteral("rus.mka"));
+    audioOnlyParams["outputName"] = QStringLiteral("audio_only.mkv");
+    audioOnlyParams["normalizeAudio"] = false;
+    audioOnlyParams["convertAudio"] = false;
+
+    FakeProcessRunner audioRunner;
+    ManualAssembler audioAssembler(audioOnlyParams, nullptr, &audioRunner);
+    QSignalSpy spyAudioFinished(&audioAssembler, &ManualAssembler::finished);
+    audioAssembler.start();
+    QTRY_COMPARE_WITH_TIMEOUT(spyAudioFinished.count(), 1, 5000);
+
+    const QStringList audioArgs = audioRunner.startInvocations().last().arguments;
+    const int idxAudioOut = audioArgs.indexOf(QStringLiteral("-o"));
+    QVERIFY(idxAudioOut >= 0 && idxAudioOut + 1 < audioArgs.size());
+    QCOMPARE(audioArgs.at(idxAudioOut + 1), QDir(audioSubDir).filePath(QStringLiteral("audio_only.mkv")));
+}
+
+void ManualAssemblerTest::testMkvmergeFailureLogsBufferedOutput()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    QVariantMap params;
+    params["videoPath"] = tempDir.filePath(QStringLiteral("video.mkv"));
+    params["outputName"] = QStringLiteral("result.mkv");
+    params["workDir"] = tempDir.path();
+    params["normalizeAudio"] = false;
+    params["convertAudio"] = false;
+
+    FakeProcessRunner fakeRunner;
+    fakeRunner.setAsyncExitCode(2);
+
+    ManualAssembler assembler(params, nullptr, &fakeRunner);
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+    QSignalSpy spyLog(&assembler, &ManualAssembler::logMessage);
+
+    assembler.start();
+    emit fakeRunner.processOutput(QStringLiteral("Progress: 10%"));
+    emit fakeRunner.processStdErr(QStringLiteral("Error: No appendable tracks found."));
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QCOMPARE(spyFinished.takeFirst().at(0).toBool(), false);
+
+    bool foundBufferedError = false;
+    for (const QList<QVariant>& entry : spyLog)
+    {
+        if (entry.at(1).value<LogCategory>() == LogCategory::APP && entry.at(2).value<LogLevel>() == LogLevel::Error &&
+            entry.at(0).toString().contains(QStringLiteral("No appendable tracks found.")))
+        {
+            foundBufferedError = true;
+            break;
+        }
+    }
+    QVERIFY(foundBufferedError);
 }
 
 QTEST_MAIN(ManualAssemblerTest)

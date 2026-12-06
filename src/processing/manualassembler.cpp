@@ -29,6 +29,15 @@ ManualAssembler::ManualAssembler(const QVariantMap& params, QObject* parent, IPr
 
     connect(m_processRunner, &IProcessRunner::processOutput, this, &ManualAssembler::onProcessText);
     connect(m_processRunner, &IProcessRunner::processStdErr, this, &ManualAssembler::onProcessText);
+    connect(m_processRunner, &IProcessRunner::processError, this,
+            [this](const QString& error)
+            {
+                if ((m_processRunner != nullptr) && m_processRunner->wasKilled())
+                {
+                    return;
+                }
+                emit logMessage(error, LogCategory::APP, LogLevel::Error);
+            });
     connect(m_processRunner, &IProcessRunner::processFinished, this, &ManualAssembler::onProcessFinished);
 }
 
@@ -236,42 +245,56 @@ QString ManualAssembler::resolveChaptersPathForMkvMerge()
 void ManualAssembler::assemble()
 {
     m_currentStep = Step::AssemblingMkv;
+    m_lastMkvmergeLines.clear();
     emit logMessage("Сборка MKV файла...", LogCategory::APP);
     emit progressUpdated(-1, "Сборка MKV");
 
     QString mkvmergePath = AppSettings::instance().mkvmergePath();
-    QString workDir = m_params["workDir"].toString();
-    QString outputName = m_params["outputName"].toString();
+    const QString workDir = m_params["workDir"].toString().trimmed();
+    const QString outputName = sanitizeOutputFileName(m_params["outputName"].toString());
 
     if (outputName.isEmpty())
     {
         emit logMessage("Критическая ошибка: не указан выходной файл.", LogCategory::APP, LogLevel::Error);
+        m_finishedEmitted = true;
         emit finished(false);
         return;
     }
 
-    QString fullOutputPath;
+    QString targetDir;
     if (!workDir.isEmpty())
     {
-        fullOutputPath = QDir(workDir).filePath(outputName);
+        if (!QDir().mkpath(workDir))
+        {
+            emit logMessage(QStringLiteral("Критическая ошибка: не удалось создать папку сохранения: %1")
+                                .arg(QDir::toNativeSeparators(workDir)),
+                            LogCategory::APP, LogLevel::Error);
+            m_finishedEmitted = true;
+            emit finished(false);
+            return;
+        }
+        targetDir = workDir;
     }
     else
     {
-        QString videoPath = m_params["videoPath"].toString();
+        const QString videoPath = m_params["videoPath"].toString().trimmed();
+        const QString rusAudioPath = m_params["russianAudioPath"].toString().trimmed();
         if (!videoPath.isEmpty())
         {
-            fullOutputPath = QDir(QFileInfo(videoPath).path()).filePath(outputName);
+            targetDir = QFileInfo(videoPath).absolutePath();
         }
-        else
+        else if (!rusAudioPath.isEmpty())
         {
-            fullOutputPath = outputName;
+            targetDir = QFileInfo(rusAudioPath).absolutePath();
         }
     }
 
+    const QString fullOutputPath = targetDir.isEmpty() ? outputName : QDir(targetDir).filePath(outputName);
     if (fullOutputPath.isEmpty())
     {
         emit logMessage("Критическая ошибка: не удалось определить путь для сохранения файла.", LogCategory::APP,
                         LogLevel::Error);
+        m_finishedEmitted = true;
         emit finished(false);
         return;
     }
@@ -487,6 +510,8 @@ void ManualAssembler::assemble()
         args << "--track-order" << trackOrder.join(',');
     }
 
+    emit logMessage(QStringLiteral("Выходной файл: %1").arg(QDir::toNativeSeparators(fullOutputPath)),
+                    LogCategory::APP);
     m_processRunner->startProcess(mkvmergePath, args);
 }
 
@@ -509,7 +534,9 @@ void ManualAssembler::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
         {
             emit logMessage("mkvmerge завершился с предупреждением (exit code 1). Сборка успешна.",
                             LogCategory::MKVTOOLNIX, LogLevel::Warning);
-            emit logMessage("Ручная сборка MKV успешно завершена.", LogCategory::APP);
+            emit logMessage(QStringLiteral("Ручная сборка MKV успешно завершена. Файл сохранён: %1")
+                                .arg(QDir::toNativeSeparators(m_finalMkvPath)),
+                            LogCategory::APP, LogLevel::Success);
             m_finishedEmitted = true;
             emit finished(true);
             return;
@@ -517,6 +544,10 @@ void ManualAssembler::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
 
         if (exitCode != 0 || exitStatus != QProcess::NormalExit)
         {
+            for (const QString& errLine : std::as_const(m_lastMkvmergeLines))
+            {
+                emit logMessage(QStringLiteral("mkvmerge: ") + errLine, LogCategory::APP, LogLevel::Error);
+            }
             emit logMessage(QString("Ошибка выполнения mkvmerge (код %1).").arg(exitCode), LogCategory::APP,
                             LogLevel::Error);
             m_finishedEmitted = true;
@@ -524,7 +555,9 @@ void ManualAssembler::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
             return;
         }
 
-        emit logMessage("Ручная сборка MKV успешно завершена.", LogCategory::APP);
+        emit logMessage(QStringLiteral("Ручная сборка MKV успешно завершена. Файл сохранён: %1")
+                            .arg(QDir::toNativeSeparators(m_finalMkvPath)),
+                        LogCategory::APP, LogLevel::Success);
         m_finishedEmitted = true;
         emit finished(true);
     }
@@ -537,9 +570,27 @@ void ManualAssembler::onProcessText(const QString& output)
         return;
     }
 
-    if (!output.trimmed().isEmpty())
+    QString normalized = output;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList lines = normalized.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString& rawLine : lines)
     {
-        emit logMessage(output.trimmed(), LogCategory::MKVTOOLNIX);
+        const QString trimmed = rawLine.trimmed();
+        if (trimmed.isEmpty())
+        {
+            continue;
+        }
+        emit logMessage(trimmed, LogCategory::MKVTOOLNIX);
+        if (!trimmed.startsWith(QStringLiteral("Progress:")))
+        {
+            m_lastMkvmergeLines.append(trimmed);
+            constexpr int kMaxBufferedLines = 15;
+            while (m_lastMkvmergeLines.size() > kMaxBufferedLines)
+            {
+                m_lastMkvmergeLines.removeFirst();
+            }
+        }
     }
 
     static const QRegularExpression re("Progress: (\\d+)%");
@@ -638,4 +689,28 @@ QString ManualAssembler::suggestOutputFileName(const QString& videoPath)
     }
 
     return QStringLiteral("[DUB] %1.mkv").arg(name);
+}
+
+QString ManualAssembler::sanitizeOutputFileName(const QString& outputName)
+{
+    const QString trimmed = outputName.trimmed();
+    if (trimmed.isEmpty())
+    {
+        return QString();
+    }
+
+    // Take only the file name component if slashes or a full path were entered
+    QString normalizedPath = trimmed;
+    normalizedPath.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    QString clean = QFileInfo(normalizedPath).fileName();
+    if (clean.isEmpty())
+    {
+        return QString();
+    }
+
+    static const QRegularExpression forbiddenRe(QStringLiteral(R"([:"<>|?*\\/]+)"));
+    clean.replace(forbiddenRe, QStringLiteral(" "));
+    static const QRegularExpression multiSpaceRe(QStringLiteral(R"(\s{2,})"));
+    clean.replace(multiSpaceRe, QStringLiteral(" "));
+    return clean.trimmed();
 }

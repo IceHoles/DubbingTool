@@ -557,6 +557,16 @@
           </property>
          </widget>
         </item>
+        <item>
+         <widget class="QPushButton" name="openWorkDirButton">
+          <property name="toolTip">
+           <string>Открыть папку сохранения в Проводнике.</string>
+          </property>
+          <property name="text">
+           <string>Открыть папку</string>
+          </property>
+         </widget>
+        </item>
        </layout>
       </item>
      </layout>

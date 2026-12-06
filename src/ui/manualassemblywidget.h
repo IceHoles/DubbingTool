@@ -43,6 +43,7 @@ private slots:
     void on_clearFontsButton_clicked();
     void on_assembleButton_clicked();
     void on_browseWorkDirButton_clicked();
+    void on_openWorkDirButton_clicked();
     void on_browseChaptersXmlManualAssemblyButton_clicked();
     void onFontFinderFinished(const FontFinderResult& result);
     void onMediaProbeFinished(const QString& filePath, const MediaProbeResult& result);
