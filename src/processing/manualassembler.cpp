@@ -24,8 +24,10 @@ ManualAssembler::ManualAssembler(const QVariantMap& params, QObject* parent, IPr
     m_audioProcessor = new AudioProcessor(m_processRunner, this);
     connect(m_audioProcessor, &AudioProcessor::logMessage, this, &ManualAssembler::logMessage);
     connect(m_audioProcessor, &AudioProcessor::progressUpdated, this, &ManualAssembler::progressUpdated);
-    connect(m_audioProcessor, &AudioProcessor::normalizationFinished, this, &ManualAssembler::onNormalizationFinished);
-    connect(m_audioProcessor, &AudioProcessor::conversionFinished, this, &ManualAssembler::onConversionFinished);
+    connect(m_audioProcessor, &AudioProcessor::normalizationFinished, this, &ManualAssembler::onNormalizationFinished,
+            Qt::QueuedConnection);
+    connect(m_audioProcessor, &AudioProcessor::conversionFinished, this, &ManualAssembler::onConversionFinished,
+            Qt::QueuedConnection);
 
     connect(m_processRunner, &IProcessRunner::processOutput, this, &ManualAssembler::onProcessText);
     connect(m_processRunner, &IProcessRunner::processStdErr, this, &ManualAssembler::onProcessText);
@@ -584,6 +586,7 @@ void ManualAssembler::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
 {
     if ((m_processRunner != nullptr) && m_processRunner->wasKilled())
     {
+        m_currentStep = Step::Idle;
         if (!m_finishedEmitted)
         {
             m_finishedEmitted = true;
@@ -595,6 +598,7 @@ void ManualAssembler::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
 
     if (m_currentStep == Step::AssemblingMkv)
     {
+        m_currentStep = Step::Idle;
         if (exitCode == 1 && exitStatus == QProcess::NormalExit)
         {
             emit logMessage("mkvmerge завершился с предупреждением (exit code 1). Сборка успешна.",
@@ -673,6 +677,8 @@ void ManualAssembler::cancelOperation()
     emit logMessage("Получена команда на отмену ручной сборки...", LogCategory::APP);
     const Step prevStep = m_currentStep;
     m_currentStep = Step::Idle;
+    const bool audioIdleBeforeCancel =
+        (m_audioProcessor != nullptr && m_audioProcessor->state() == AudioProcessor::State::Idle);
 
     if (m_audioProcessor != nullptr)
     {
@@ -683,7 +689,8 @@ void ManualAssembler::cancelOperation()
         m_processRunner->killProcess();
     }
 
-    if (prevStep == Step::NormalizingAudio && !m_finishedEmitted)
+    if ((prevStep == Step::NormalizingAudio || (prevStep == Step::ConvertingAudio && audioIdleBeforeCancel)) &&
+        !m_finishedEmitted)
     {
         m_finishedEmitted = true;
         emit finished(false);

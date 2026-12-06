@@ -25,6 +25,7 @@ private slots:
     void testAudioConversion6ChPcmUsesEac3640k();
     void testAudioConversion2ChPcmRejectsEac3FallbackToAac();
     void testAudioConversionPreEncodedEac3IsNotReencoded();
+    void testFinishedNotEmittedBeforeMkvmergeCompletes();
 };
 
 void ManualAssemblerTest::initTestCase()
@@ -489,6 +490,46 @@ void ManualAssemblerTest::testAudioConversionPreEncodedEac3IsNotReencoded()
         QCOMPARE(starts.first().program, QStringLiteral("mkvmerge.exe"));
         QVERIFY(starts.first().arguments.contains(eac3Path));
     }
+}
+
+void ManualAssemblerTest::testFinishedNotEmittedBeforeMkvmergeCompletes()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    QVariantMap params;
+    params["videoPath"] = tempDir.filePath("video.mkv");
+    params["russianAudioPath"] = tempDir.filePath("voice.wav");
+    params["outputName"] = "result.mkv";
+    params["workDir"] = tempDir.path();
+    params["normalizeAudio"] = false;
+    params["convertAudio"] = true;
+    params["convertAudioFormat"] = QStringLiteral("aac");
+
+    FakeProcessRunner fakeRunner;
+    ManualAssembler assembler(params, nullptr, &fakeRunner);
+
+    QSignalSpy spyProcFinished(&fakeRunner, &IProcessRunner::processFinished);
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+
+    int finishedCountWhenFfmpegExited = -1;
+    QObject::connect(&fakeRunner, &IProcessRunner::processFinished, &assembler,
+                     [&](int, QProcess::ExitStatus)
+                     {
+                         if (fakeRunner.startInvocations().size() == 1)
+                         {
+                             finishedCountWhenFfmpegExited = spyFinished.count();
+                         }
+                     });
+
+    assembler.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    // Must not finish when only ffmpeg completed; must wait for mkvmerge (2 processFinished signals)
+    QCOMPARE(finishedCountWhenFfmpegExited, 0);
+    QCOMPARE(spyProcFinished.count(), 2);
+    QCOMPARE(fakeRunner.startInvocations().size(), 2);
+    QVERIFY(fakeRunner.startInvocations().last().program.contains(QStringLiteral("mkvmerge")));
 }
 
 QTEST_MAIN(ManualAssemblerTest)
