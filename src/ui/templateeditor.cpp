@@ -48,6 +48,7 @@
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <cstdio>
 
 // Cast field: one split/trim path for save, validation, and duplicate-FIO detection.
 namespace
@@ -366,7 +367,14 @@ TemplateEditor::TemplateEditor(QWidget* parent) : QDialog(parent), ui(new Ui::Te
 
 TemplateEditor::~TemplateEditor()
 {
-    saveDraftNow();
+    try
+    {
+        saveDraftNow();
+    }
+    catch (...)
+    {
+        std::fputs("TemplateEditor: failed to save draft during destruction\n", stderr);
+    }
     delete ui;
 }
 
@@ -1879,6 +1887,32 @@ bool TemplateEditor::promptSaveDespiteIssues(const QStringList& issues)
 
 void TemplateEditor::slotValidateAndAccept()
 {
+    const QString templateName = ui->templateNameEdit->text().trimmed();
+    if (templateName.isEmpty())
+    {
+        QMessageBox::warning(this, "Пустое имя шаблона", "Пожалуйста, укажите имя шаблона.");
+        ui->templateNameEdit->setFocus();
+        return;
+    }
+    if (templateName.startsWith(QLatin1Char('.')))
+    {
+        QMessageBox::warning(this, "Недопустимое имя шаблона", "Имя шаблона не может начинаться с точки.");
+        ui->templateNameEdit->setFocus();
+        return;
+    }
+    if (containsForbiddenChars(templateName))
+    {
+        const QString found = forbiddenCharsFound(templateName);
+        QMessageBox::warning(this, "Недопустимые символы",
+                             QString("Имя шаблона содержит символы, запрещённые в именах файлов Windows:\n\n"
+                                     "  %1\n\n"
+                                     "Запрещённые символы:  : \" < > | ? * / \\\n\n"
+                                     "Пожалуйста, уберите их из имени шаблона.")
+                                 .arg(found));
+        ui->templateNameEdit->setFocus();
+        return;
+    }
+
     // Validate fields that will be used in file/directory names
     QString seriesTitle = ui->seriesTitleEdit->text().trimmed();
 
@@ -1888,7 +1922,7 @@ void TemplateEditor::slotValidateAndAccept()
         QMessageBox::warning(this, "Недопустимые символы",
                              QString("Название серии содержит символы, запрещённые в именах файлов Windows:\n\n"
                                      "  %1\n\n"
-                                     "Запрещённые символы:  : \" < > | ? *\n\n"
+                                     "Запрещённые символы:  : \" < > | ? * / \\\n\n"
                                      "Пожалуйста, уберите их из названия.")
                                  .arg(found));
         ui->seriesTitleEdit->setFocus();

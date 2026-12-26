@@ -25,6 +25,7 @@ public:
 
 public slots:
     void updateRenderPresets();
+    void reloadLastUsedPreset();
     void setRendering(bool rendering);
 
 protected:
@@ -46,6 +47,8 @@ private:
     void setInputVideoPath(const QString& path);
 
     MediaProbe* m_mediaProbe = nullptr;
+    QString m_lastProbedPath;
+    bool m_isProbing = false;
     Ui::ManualRenderWidget* ui;
 };
 

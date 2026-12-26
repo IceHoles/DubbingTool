@@ -22,6 +22,7 @@ public:
     {
         QString program;
         QStringList arguments;
+        QString workingDir;
     };
 
     struct ExecuteInvocation

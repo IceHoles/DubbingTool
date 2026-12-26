@@ -32,6 +32,8 @@ private slots:
     void testCreatesMissingOutputDirAndUsesCompleteBaseName();
     void testExternalHardsubWithApostropheAndHashInPath();
     void testForcedAacOverridesSeparatedBitrate();
+    void testMp4BoxWorkingDirPreservedWithEmbeddedChapters();
+    void testCancelEmitsFinishedOnce();
 };
 
 void ManualRendererTest::initTestCase()
@@ -399,6 +401,77 @@ void ManualRendererTest::testForcedAacOverridesSeparatedBitrate()
 
     QVERIFY(outAudioArgs.contains(QStringLiteral("320k")));
     QVERIFY(!outAudioArgs.contains(QStringLiteral("192k")));
+}
+
+void ManualRendererTest::testMp4BoxWorkingDirPreservedWithEmbeddedChapters()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString inputPath = tempDir.filePath(QStringLiteral("input.mkv"));
+    QFile f(inputPath);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("dummy video data");
+    f.close();
+
+    const QString outputDir = tempDir.filePath(QStringLiteral("Ep #02"));
+    const QString outputPath = QDir(outputDir).filePath(QStringLiteral("Release #02.mp4"));
+
+    QVariantMap params;
+    params[QStringLiteral("inputMkv")] = inputPath;
+    params[QStringLiteral("outputMp4")] = outputPath;
+    params[QStringLiteral("renderPresetName")] = QStringLiteral("NVIDIA (hevc_nvenc, 1-проход)");
+    params[QStringLiteral("useHardsub")] = false;
+    params[QStringLiteral("reencodeAudioAac")] = true;
+    params[QStringLiteral("transferEmbeddedChapters")] = true;
+
+    FakeProcessRunner fake;
+    fake.setCustomExecuteResponse(
+        QStringLiteral("mkvmerge"), true,
+        QByteArrayLiteral(
+            R"({"container":{"properties":{"duration":100000000000}},"tracks":[{"id":0,"type":"video","codec":"h264"}],"chapters":[{"num_entries":1}]})"));
+    ManualRenderer renderer(params, nullptr, &fake);
+
+    QSignalSpy spyFinished(&renderer, &ManualRenderer::finished);
+    renderer.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+
+    const auto starts = fake.startInvocations();
+    QVERIFY(starts.size() >= 3);
+    QCOMPARE(QDir::cleanPath(starts[2].workingDir), QDir::cleanPath(QFileInfo(outputPath).absolutePath()));
+}
+
+void ManualRendererTest::testCancelEmitsFinishedOnce()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString inputPath = tempDir.filePath(QStringLiteral("input.mkv"));
+    QFile f(inputPath);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("dummy video data");
+    f.close();
+
+    QVariantMap params;
+    params[QStringLiteral("inputMkv")] = inputPath;
+    params[QStringLiteral("outputMp4")] = tempDir.filePath(QStringLiteral("cancelled.mp4"));
+    params[QStringLiteral("renderPresetName")] = QStringLiteral("NVIDIA (hevc_nvenc, 1-проход)");
+    params[QStringLiteral("useHardsub")] = false;
+    params[QStringLiteral("reencodeAudioAac")] = true;
+
+    FakeProcessRunner fake;
+    ManualRenderer renderer(params, nullptr, &fake);
+
+    QSignalSpy spyFinished(&renderer, &ManualRenderer::finished);
+    renderer.start();
+    renderer.cancelOperation();
+    renderer.cancelOperation();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QTest::qWait(50);
+    QCOMPARE(spyFinished.count(), 1);
+    QVERIFY(fake.wasKilled());
 }
 
 int main(int argc, char** argv)

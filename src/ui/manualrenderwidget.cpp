@@ -33,6 +33,7 @@ ManualRenderWidget::ManualRenderWidget(QWidget* parent) : QWidget(parent), ui(ne
                 {
                     return;
                 }
+                m_isProbing = false;
                 ui->subtitleTrackComboBox->clear();
                 if (result.ok)
                 {
@@ -288,11 +289,32 @@ void ManualRenderWidget::on_browseOutputButton_clicked()
     }
 }
 
+void ManualRenderWidget::reloadLastUsedPreset()
+{
+    QSettings settings;
+    const QString lastPreset = settings.value(QStringLiteral("manualRender/lastUsedPreset")).toString();
+    if (!lastPreset.isEmpty())
+    {
+        ui->renderPresetComboBox->setCurrentText(lastPreset);
+    }
+}
+
 void ManualRenderWidget::on_renderButton_clicked()
 {
+    if (m_isProbing)
+    {
+        QMessageBox::information(this, "Анализ файла", "Подождите секунду, идёт анализ субтитров входного файла.");
+        return;
+    }
     if (ui->inputMkvPathEdit->text().trimmed().isEmpty() || ui->outputMp4PathEdit->text().trimmed().isEmpty())
     {
         QMessageBox::warning(this, "Ошибка", "Необходимо указать входной и выходной файлы.");
+        return;
+    }
+    if (ui->hardsubCheckBox->isChecked() && ui->internalSubsRadio->isChecked() &&
+        !ui->subtitleTrackComboBox->currentData().isValid())
+    {
+        QMessageBox::warning(this, "Ошибка", "Внутренняя дорожка субтитров не выбрана или недоступна.");
         return;
     }
     if (ui->hardsubCheckBox->isChecked() && ui->externalSubsRadio->isChecked() &&
@@ -340,6 +362,12 @@ QString ManualRenderWidget::chapterTimingSourcePath() const
 
 void ManualRenderWidget::analyzeMkvForSubtitles(const QString& path)
 {
+    if (path == m_lastProbedPath && (m_isProbing || ui->subtitleTrackComboBox->count() > 0))
+    {
+        return;
+    }
+    m_lastProbedPath = path;
+    m_isProbing = true;
     ui->subtitleTrackComboBox->clear();
     ui->subtitleTrackComboBox->addItem("Анализ файла...");
     ui->subtitleTrackComboBox->setEnabled(false);

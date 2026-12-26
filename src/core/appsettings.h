@@ -7,6 +7,7 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QRecursiveMutex>
 #include <QSet>
 #include <QSettings>
 
@@ -110,6 +111,7 @@ public:
 
 private:
     void loadDefaults();
+    mutable QRecursiveMutex m_mutex;
     bool m_setupCompleted = false;
     mutable bool m_aacAtCodecChecked = false;
     mutable bool m_hasAacAtCodec = false;

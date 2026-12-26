@@ -54,17 +54,16 @@ AudioProcessor::~AudioProcessor()
     {
         m_progressTimer->stop();
     }
+    if (m_ownsRunner && m_runner)
+    {
+        m_runner->killProcess();
+    }
     cleanupProgressFile();
 
     if (m_didLaunchNugen && m_manageNugenGui)
     {
         terminateNugenAmbProcess();
         m_didLaunchNugen = false;
-    }
-
-    if (m_ownsRunner && m_runner)
-    {
-        m_runner->killProcess();
     }
 }
 
@@ -78,7 +77,6 @@ void AudioProcessor::cancel()
     {
         m_progressTimer->stop();
     }
-    cleanupProgressFile();
 
     const bool wasNormalizing = (m_state == State::Normalizing);
     const QString origWav = m_originalWavPath;
@@ -90,6 +88,7 @@ void AudioProcessor::cancel()
     {
         m_runner->killProcess();
     }
+    cleanupProgressFile();
 
     if (m_didLaunchNugen && m_manageNugenGui)
     {
@@ -440,6 +439,7 @@ bool AudioProcessor::normalizeNugenAmb(const QString& inputWav, QString& outputW
     if (!success)
     {
         QFile::remove(tempInputPath);
+        QFile::remove(getCorrectedNugenWavPath(inputWav));
         return false;
     }
 
@@ -479,6 +479,18 @@ void AudioProcessor::onProcessFinished(int exitCode)
         QString finalPath;
         QString errorString;
         const bool ok = (exitCode == 0) && finalizeNugenFiles(m_originalWavPath, finalPath, &errorString);
+        if (!ok)
+        {
+            if (exitCode != 0 && errorString.isEmpty())
+            {
+                errorString = QStringLiteral("код возврата AMBCmd: %1").arg(exitCode);
+            }
+            if (!m_originalWavPath.isEmpty())
+            {
+                QFile::remove(getTempNugenWavPath(m_originalWavPath));
+                QFile::remove(getCorrectedNugenWavPath(m_originalWavPath));
+            }
+        }
 
         if (ok)
         {
@@ -519,6 +531,10 @@ void AudioProcessor::onProcessFinished(int exitCode)
 
 void AudioProcessor::onProcessOutput(const QString& text)
 {
+    if (m_state == State::Idle)
+    {
+        return;
+    }
     if (!text.trimmed().isEmpty())
     {
         const LogCategory category = (m_state == State::Converting) ? LogCategory::FFMPEG : LogCategory::APP;

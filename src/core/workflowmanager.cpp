@@ -99,14 +99,16 @@ WorkflowManager::WorkflowManager(ReleaseTemplate t, const QString& episodeNumber
     : QObject(nullptr), m_config(config), m_template(t), m_episodeNumberForPost(episodeNumberForPost),
       m_episodeNumberForSearch(episodeNumberForSearch), m_wasUserInputRequested(false)
 {
-    m_webUiHost = settings.value("webUi/host", "http://127.0.0.1").toString();
-    m_webUiPort = settings.value("webUi/port", 8080).toInt();
-    m_webUiUser = settings.value("webUi/user").toString();
-    m_webUiPassword = settings.value("webUi/password").toString();
-    m_mkvmergePath = settings.value("paths/mkvmerge", "mkvmerge").toString();
-    m_mkvextractPath = settings.value("paths/mkvextract", "mkvextract.exe").toString();
-    m_ffmpegPath = settings.value("paths/ffmpeg", "ffmpeg").toString();
-    m_renderPreset = AppSettings::instance().findRenderPreset(m_template.renderPresetName);
+    const AppSettings& appSettings = AppSettings::instance();
+    Q_UNUSED(settings);
+    m_webUiHost = appSettings.qbittorrentHost();
+    m_webUiPort = appSettings.qbittorrentPort();
+    m_webUiUser = appSettings.qbittorrentUser();
+    m_webUiPassword = appSettings.qbittorrentPassword();
+    m_mkvmergePath = appSettings.mkvmergePath();
+    m_mkvextractPath = appSettings.mkvextractPath();
+    m_ffmpegPath = appSettings.ffmpegPath();
+    m_renderPreset = appSettings.findRenderPreset(m_template.renderPresetName);
     m_customRenderArgs = settings.value("render/custom_args", "").toString();
     m_mainRuAudioPath = m_config.audioPath;
     m_overrideSubsPath = m_config.overrideSubsPath;
@@ -138,13 +140,15 @@ WorkflowManager::~WorkflowManager()
 
 void WorkflowManager::start()
 {
+    m_cancelled = false;
     m_skipChaptersForWorkflow = false;
     m_chapterContinueKind = ChapterContinueKind::None;
     m_pendingMkvInfoRoot = QJsonObject();
 
     QString baseDir = AppSettings::instance().effectiveProjectDirectory();
     QString sanitizedTitle = PathManager::sanitizeForPath(m_template.seriesTitle);
-    QString baseDownloadPath = QString("%1/%2/Episode %3").arg(baseDir, sanitizedTitle, m_episodeNumberForSearch);
+    const QString safeEpisode = PathManager::sanitizeForPath(m_episodeNumberForSearch);
+    QString baseDownloadPath = QString("%1/%2/Episode %3").arg(baseDir, sanitizedTitle, safeEpisode);
 
     delete m_paths;
     m_paths = new PathManager(baseDownloadPath);
@@ -164,6 +168,7 @@ void WorkflowManager::downloadRss()
 
 void WorkflowManager::startWithManualFile(const QString& filePath)
 {
+    m_cancelled = false;
     m_skipChaptersForWorkflow = false;
     m_chapterContinueKind = ChapterContinueKind::None;
     m_pendingMkvInfoRoot = QJsonObject();
@@ -183,7 +188,8 @@ void WorkflowManager::startWithManualFile(const QString& filePath)
     {
         QString baseDir = AppSettings::instance().effectiveProjectDirectory();
         QString sanitizedTitle = PathManager::sanitizeForPath(m_template.seriesTitle);
-        baseDownloadPath = QString("%1/%2/Episode %3").arg(baseDir, sanitizedTitle, m_episodeNumberForSearch);
+        const QString safeEpisode = PathManager::sanitizeForPath(m_episodeNumberForSearch);
+        baseDownloadPath = QString("%1/%2/Episode %3").arg(baseDir, sanitizedTitle, safeEpisode);
     }
 
     m_paths = new PathManager(baseDownloadPath, useOriginal);
@@ -216,6 +222,11 @@ void WorkflowManager::startWithManualFile(const QString& filePath)
 
 void WorkflowManager::onRssDownloaded(QNetworkReply* reply)
 {
+    if (m_cancelled)
+    {
+        reply->deleteLater();
+        return;
+    }
     if (reply->error() != QNetworkReply::NoError)
     {
         emit logMessage("Ошибка сети (RSS): " + reply->errorString(), LogCategory::APP, LogLevel::Error);
@@ -300,6 +311,10 @@ void WorkflowManager::parseRssAndDownload(const QByteArray& rssData)
 
 void WorkflowManager::resumeWithSelectedTorrent(const TorrentInfo& selected)
 {
+    if (m_cancelled)
+    {
+        return;
+    }
     if (selected.magnetLink.isEmpty())
     {
         emit logMessage("Выбор торрента был отменен пользователем. Процесс прерван.", LogCategory::APP);
@@ -349,6 +364,11 @@ void WorkflowManager::login()
 
 void WorkflowManager::onLoginFinished(QNetworkReply* reply)
 {
+    if (m_cancelled)
+    {
+        reply->deleteLater();
+        return;
+    }
     // --- Блок 1: Попытка автозапуска qBittorrent ---
     // Срабатывает только если:
     // 1. Произошла ошибка отказа в соединении.
@@ -489,6 +509,11 @@ void WorkflowManager::addTorrent(const QString& magnetLink)
 
 void WorkflowManager::onTorrentAdded(QNetworkReply* reply)
 {
+    if (m_cancelled)
+    {
+        reply->deleteLater();
+        return;
+    }
     if (reply->error() == QNetworkReply::NoError && reply->readAll().trimmed() == "Ok.")
     {
         emit logMessage("Торрент успешно добавлен в qBittorrent. Начинаем поиск хеша...", LogCategory::APP);
@@ -511,6 +536,11 @@ void WorkflowManager::findTorrentHashAndStartPolling()
 
 void WorkflowManager::onHashFindAttempt()
 {
+    if (m_cancelled)
+    {
+        m_hashFindTimer->stop();
+        return;
+    }
     if (m_hashFindAttempts >= MAX_HASH_FIND_ATTEMPTS)
     {
         emit logMessage("Ошибка: не удалось найти хеш торрента после нескольких попыток.", LogCategory::APP,
@@ -540,6 +570,11 @@ void WorkflowManager::onHashFindAttempt()
 
 void WorkflowManager::onTorrentListReceived(QNetworkReply* reply)
 {
+    if (m_cancelled)
+    {
+        reply->deleteLater();
+        return;
+    }
     if (reply->error() != QNetworkReply::NoError)
     {
         emit logMessage("Ошибка сети при получении списка торрентов: " + reply->errorString(), LogCategory::APP,
@@ -575,6 +610,11 @@ void WorkflowManager::onTorrentListReceived(QNetworkReply* reply)
 
 void WorkflowManager::onTorrentListForHashCheckReceived(QNetworkReply* reply)
 {
+    if (m_cancelled)
+    {
+        reply->deleteLater();
+        return;
+    }
     if (reply->error() != QNetworkReply::NoError)
     {
         emit logMessage("Ошибка сети при проверке торрентов: " + reply->errorString(), LogCategory::QBITTORRENT,
@@ -700,6 +740,11 @@ void WorkflowManager::deleteTorrentAndRedownload()
 
 void WorkflowManager::onTorrentDeleted(QNetworkReply* reply)
 {
+    if (m_cancelled)
+    {
+        reply->deleteLater();
+        return;
+    }
     if (reply->error() == QNetworkReply::NoError)
     {
         emit logMessage("Старый торрент успешно удален.", LogCategory::QBITTORRENT);
@@ -725,6 +770,11 @@ void WorkflowManager::startPolling()
 
 void WorkflowManager::onPollingTimerTimeout()
 {
+    if (m_cancelled)
+    {
+        m_progressTimer->stop();
+        return;
+    }
     QUrl url(QString("%1:%2/api/v2/torrents/info").arg(m_webUiHost).arg(m_webUiPort));
     QUrlQuery query;
     query.addQueryItem("filter", "all");
@@ -740,6 +790,12 @@ void WorkflowManager::onPollingTimerTimeout()
 
 void WorkflowManager::onTorrentProgressReceived(QNetworkReply* reply)
 {
+    if (m_cancelled)
+    {
+        m_progressTimer->stop();
+        reply->deleteLater();
+        return;
+    }
     if (reply->error() != QNetworkReply::NoError)
     {
         reply->deleteLater();
@@ -1100,6 +1156,7 @@ void WorkflowManager::cancelOperation()
     }
     if (m_activeRenderHelper)
     {
+        m_activeRenderHelper->disconnect();
         m_activeRenderHelper->deleteLater();
         m_activeRenderHelper.clear();
     }
@@ -1147,6 +1204,10 @@ void WorkflowManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
 
     if ((exitCode != 0 && !isMkvmergeWarning) || exitStatus != QProcess::NormalExit)
     {
+        if (m_progressTimer != nullptr && m_progressTimer->isActive())
+        {
+            m_progressTimer->stop();
+        }
         emit logMessage("Ошибка выполнения дочернего процесса. Рабочий процесс остановлен.", LogCategory::APP,
                         LogLevel::Error);
         emit workflowAborted();
@@ -1463,8 +1524,8 @@ void WorkflowManager::audioPreparation()
                                return;
                            }
                            emit logMessage("Запуск AMBCmd для обработки файла: " + tempInputPath, LogCategory::APP);
-                           m_processManager->startProcess(ambCmdPath, {"-a", tempInputPath});
                            emit progressUpdated(-1, "Нормализация аудиофайла");
+                           m_processManager->startProcess(ambCmdPath, {"-a", tempInputPath});
                        });
 }
 
@@ -1853,10 +1914,6 @@ bool WorkflowManager::prepareSplitRenderArgs(const QString& commandTemplate, con
     }
     else
     {
-        processedTemplate.replace("subtitles=%SIGNS%", "");
-        processedTemplate.remove(QRegularExpression(R"(-vf\s+\"[^\"]*,\s*\")"));
-        processedTemplate.remove(QRegularExpression(R"(-vf\s+\"\s*,\s*[^\"]*\")"));
-        processedTemplate.remove(QRegularExpression(R"(-vf\s+\"\s*\")"));
         emit logMessage("Hardsub отключен. Фильтр субтитров удален из команды.", LogCategory::APP);
     }
 
@@ -1878,6 +1935,26 @@ bool WorkflowManager::prepareSplitRenderArgs(const QString& commandTemplate, con
     for (int i = 0; i < rawArgs.size(); ++i)
     {
         const QString arg = rawArgs.at(i);
+
+        if (!useHardsub && arg == QLatin1String("-vf") && i + 1 < rawArgs.size())
+        {
+            const QStringList filters = rawArgs.at(i + 1).split(QLatin1Char(','), Qt::SkipEmptyParts);
+            QStringList kept;
+            for (const QString& f : filters)
+            {
+                const QString trimmed = f.trimmed();
+                if (!trimmed.isEmpty() && trimmed != QLatin1String("subtitles=%SIGNS%"))
+                {
+                    kept.append(trimmed);
+                }
+            }
+            if (!kept.isEmpty())
+            {
+                outVideoArgs << arg << kept.join(QLatin1Char(','));
+            }
+            ++i;
+            continue;
+        }
 
         if (arg == "-map" && i + 1 < rawArgs.size())
         {
@@ -2017,9 +2094,16 @@ bool WorkflowManager::runMp4MuxWithMp4Box()
         return false;
     }
 
+    const QFileInfo videoInfo(m_tempVideoMp4Path);
+    const QFileInfo audioInfo(audioPath);
+    const QString muxBaseDir = videoInfo.absolutePath();
+    const bool videoInBase = (videoInfo.absolutePath() == muxBaseDir);
+    const bool audioInBase = (audioInfo.absolutePath() == muxBaseDir);
+    const QString videoArg = videoInBase ? videoInfo.fileName() : QDir::toNativeSeparators(m_tempVideoMp4Path);
+    const QString audioArg = audioInBase ? audioInfo.fileName() : QDir::toNativeSeparators(audioPath);
+
     QStringList args;
-    args << "-add" << QString("%1#video").arg(QDir::toNativeSeparators(m_tempVideoMp4Path)) << "-add"
-         << QString("%1#audio").arg(QDir::toNativeSeparators(audioPath));
+    args << "-add" << QString("%1#video").arg(videoArg) << "-add" << QString("%1#audio").arg(audioArg);
 
     m_mp4ChaptersEmbeddedInMux = false;
     if (!m_chapterMarkers.isEmpty() && ChapterHelper::writeOgmChapterText(m_chapterMarkers, m_tempMp4ChaptersTxtPath))
@@ -2030,6 +2114,7 @@ bool WorkflowManager::runMp4MuxWithMp4Box()
     }
     args << "-new" << QDir::toNativeSeparators(m_outputMp4Path);
 
+    m_processManager->setWorkingDirectory(muxBaseDir);
     emit progressUpdated(95, "MP4: mux через MP4Box");
     emit logMessage("MP4 mux: сборка финального MP4 через MP4Box...", LogCategory::APP);
     m_processManager->startProcess(mp4boxPath, args);
@@ -2061,7 +2146,13 @@ void WorkflowManager::extractAttachments(const QJsonArray& attachments)
             contentType.contains("octet-stream", Qt::CaseInsensitive))
         {
             QString id = QString::number(att["id"].toInt());
-            QString fileName = att["file_name"].toString();
+            QString rawFileName = att["file_name"].toString();
+            QString fileName = QFileInfo(rawFileName).fileName();
+            fileName.replace(QRegularExpression(QStringLiteral(R"([\\/:*?"<>|])")), QStringLiteral("_"));
+            if (fileName.isEmpty() || fileName == QLatin1String(".") || fileName == QLatin1String(".."))
+            {
+                continue;
+            }
             // Проверяем расширение, чтобы не извлекать картинки и прочее
             if (fileName.toLower().endsWith(".ttf") || fileName.toLower().endsWith(".otf") ||
                 fileName.toLower().endsWith(".ttc"))
@@ -2218,8 +2309,8 @@ void WorkflowManager::convertToSrtAndAssembleMaster()
     m_currentStep = Step::AssemblingSrtMaster;
 
     QStringList args;
-    QString outputMkvPath =
-        m_paths->masterMkv(QString("[DUB x TVOЁ] %1 - %2.mkv").arg(m_template.seriesTitle, m_episodeNumberForSearch));
+    QString outputMkvPath = m_paths->masterMkv(PathManager::sanitizeForPath(
+        QString("[DUB x TVOЁ] %1 - %2.mkv").arg(m_template.seriesTitle, m_episodeNumberForSearch)));
     args << "-o" << outputMkvPath;
 
     QString videoPath = m_paths->extractedVideo(m_videoTrack.extension);
@@ -2523,6 +2614,10 @@ void WorkflowManager::extractTracksMp4()
 
 void WorkflowManager::resumeWithUserInput(const UserInputResponse& response)
 {
+    if (m_cancelled)
+    {
+        return;
+    }
     if (!response.isValid())
     {
         emit logMessage("Процесс прерван пользователем в диалоге выбора файлов.", LogCategory::APP);
@@ -2609,6 +2704,10 @@ void WorkflowManager::resumeWithUserInput(const UserInputResponse& response)
 
 void WorkflowManager::resumeWithSignStyles(const QStringList& styles)
 {
+    if (m_cancelled)
+    {
+        return;
+    }
     // if (styles.isEmpty()) {
     //     emit logMessage("Не выбрано ни одного стиля для надписей. Процесс остановлен.", LogCategory::APP);
     //     emit workflowAborted();
@@ -2622,6 +2721,10 @@ void WorkflowManager::resumeWithSignStyles(const QStringList& styles)
 
 void WorkflowManager::resumeWithSelectedAudioTrack(int trackId)
 {
+    if (m_cancelled)
+    {
+        return;
+    }
     if (trackId < 0)
     {
         emit logMessage("Выбор аудиодорожки отменен пользователем. Процесс прерван.", LogCategory::APP);
@@ -2854,7 +2957,7 @@ void WorkflowManager::runAssProcessing()
 
 void WorkflowManager::onFontFinderFinished(const FontFinderResult& result)
 {
-    if ((m_processManager != nullptr) && m_processManager->wasKilled())
+    if (m_cancelled || ((m_processManager != nullptr) && m_processManager->wasKilled()))
     {
         return;
     }
@@ -3177,6 +3280,10 @@ void WorkflowManager::prepareUserFiles()
 
 void WorkflowManager::onBitrateCheckFinished(RerenderDecision decision, const RenderPreset& newPreset)
 {
+    if (m_cancelled)
+    {
+        return;
+    }
     if (decision == RerenderDecision::Rerender)
     {
         emit logMessage("Получено решение о перерендере.", LogCategory::APP);
@@ -3193,6 +3300,10 @@ void WorkflowManager::onBitrateCheckFinished(RerenderDecision decision, const Re
 
 void WorkflowManager::resumeAfterSubEdit()
 {
+    if (m_cancelled)
+    {
+        return;
+    }
     emit logMessage("Редактирование завершено, процесс возобновлен.", LogCategory::APP);
     audioPreparation();
 }

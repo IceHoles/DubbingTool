@@ -142,8 +142,19 @@ ManualRenderer::~ManualRenderer()
     }
 }
 
+void ManualRenderer::emitFinishedOnce()
+{
+    if (!m_finishedEmitted)
+    {
+        m_finishedEmitted = true;
+        emit finished();
+    }
+}
+
 void ManualRenderer::start()
 {
+    m_finishedEmitted = false;
+    m_cancelled = false;
     emit logMessage("--- Начало ручного рендера ---", LogCategory::APP);
     emit progressUpdated(-1, "Подготовка");
 
@@ -154,7 +165,7 @@ void ManualRenderer::start()
     if (m_actualInputMkv.isEmpty() || presetName.isEmpty() || m_finalOutputMp4.isEmpty())
     {
         emit logMessage("Ошибка: не указан входной файл, пресет или выходной файл.", LogCategory::APP, LogLevel::Error);
-        emit finished();
+        emitFinishedOnce();
         return;
     }
 
@@ -162,7 +173,7 @@ void ManualRenderer::start()
     {
         emit logMessage("Ошибка: выходной файл совпадает с входным. Перезапись исходного файла запрещена.",
                         LogCategory::APP, LogLevel::Error);
-        emit finished();
+        emitFinishedOnce();
         return;
     }
 
@@ -170,7 +181,7 @@ void ManualRenderer::start()
     {
         emit logMessage("Ошибка: mp4box.exe не найден в настройках. Рендер невозможен.", LogCategory::APP,
                         LogLevel::Error);
-        emit finished();
+        emitFinishedOnce();
         return;
     }
 
@@ -230,7 +241,7 @@ void ManualRenderer::start()
             emit logMessage("Ошибка: не удалось извлечь субтитры для хардсаба через ffmpeg.", LogCategory::APP,
                             LogLevel::Error);
             cleanupTempFiles();
-            emit finished();
+            emitFinishedOnce();
             return;
         }
 
@@ -241,6 +252,10 @@ void ManualRenderer::start()
             for (const auto& att : probeResult.attachments)
             {
                 const QString safeName = QFileInfo(att.fileName).fileName();
+                if (safeName.isEmpty())
+                {
+                    continue;
+                }
                 const QString ext = QFileInfo(safeName).suffix().toLower();
                 if (att.contentType.contains(QLatin1String("font"), Qt::CaseInsensitive) ||
                     ext == QLatin1String("ttf") || ext == QLatin1String("otf") || ext == QLatin1String("ttc") ||
@@ -300,7 +315,7 @@ void ManualRenderer::start()
         emit logMessage("Критическая ошибка: пресет рендера '" + presetName + "' не найден в настройках.",
                         LogCategory::APP, LogLevel::Error);
         cleanupTempFiles();
-        emit finished();
+        emitFinishedOnce();
         return;
     }
 
@@ -332,7 +347,7 @@ void ManualRenderer::runStep()
         {
             emit logMessage("Ошибка: не удалось распарсить пресет.", LogCategory::APP, LogLevel::Error);
             cleanupTempFiles();
-            emit finished();
+            emitFinishedOnce();
             return;
         }
 
@@ -349,21 +364,22 @@ void ManualRenderer::runStep()
     case RenderState::MuxMP4Box:
     {
         program = AppSettings::instance().mp4boxPath();
-        // Используем relative имена и workingDirectory, чтобы '#' в родительской папке не ломал -add
-        if (m_processRunner != nullptr && !m_outputBaseDir.isEmpty())
-        {
-            m_processRunner->setWorkingDirectory(m_outputBaseDir);
-        }
         const QString relVideo = QFileInfo(m_tempVideoMp4).fileName();
         const QString relAudio = QFileInfo(m_tempAudioM4a).fileName();
         args << "-add" << QString("%1#video").arg(relVideo) << "-add" << QString("%1#audio").arg(relAudio);
 
-        // Обработка глав
+        // Обработка глав (executeAndWait очищает m_workingDir, поэтому workingDirectory ставим ПОСЛЕ!)
         QList<ChapterMarker> markers = prepareChapters();
         if (!markers.isEmpty() && ChapterHelper::writeOgmChapterText(markers, m_tempChaptersTxt))
         {
             args << "-chap" << QFileInfo(m_tempChaptersTxt).fileName();
             emit logMessage("Главы будут вшиты через MP4Box.", LogCategory::APP);
+        }
+
+        // Используем relative имена и workingDirectory, чтобы '#' в родительской папке не ломал -add
+        if (m_processRunner != nullptr && !m_outputBaseDir.isEmpty())
+        {
+            m_processRunner->setWorkingDirectory(m_outputBaseDir);
         }
 
         args << "-new" << QFileInfo(m_finalOutputMp4).fileName();
@@ -396,9 +412,13 @@ bool ManualRenderer::parsePreset(const QString& commandTemplate, QStringList& ou
         if (!subFilePath.isEmpty() && QFileInfo::exists(subFilePath))
         {
             QFileInfo fileInfo(subFilePath);
-            m_processRunner->setWorkingDirectory(fileInfo.absolutePath());
+            if (m_processRunner != nullptr)
+            {
+                m_processRunner->setWorkingDirectory(fileInfo.absolutePath());
+            }
 
-            QString filterValue = QString("filename='%1'").arg(fileInfo.fileName());
+            const QString safeFilterName = fileInfo.fileName().replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+            QString filterValue = QString("filename='%1'").arg(safeFilterName);
             if (!m_tempFontsDir.isEmpty() && QDir(m_tempFontsDir).exists())
             {
                 filterValue += QStringLiteral(":fontsdir='%1'").arg(QFileInfo(m_tempFontsDir).fileName());
@@ -415,6 +435,10 @@ bool ManualRenderer::parsePreset(const QString& commandTemplate, QStringList& ou
     }
     else
     {
+        if (m_processRunner != nullptr && !m_outputBaseDir.isEmpty())
+        {
+            m_processRunner->setWorkingDirectory(m_outputBaseDir);
+        }
         emit logMessage("Hardsub отключен. Фильтр субтитров удален из команды.", LogCategory::APP);
     }
 
@@ -597,17 +621,17 @@ void ManualRenderer::cancelOperation()
 {
     m_cancelled = true;
     emit logMessage("Получена команда на отмену ручного рендера...", LogCategory::APP);
-    if (m_processRunner != nullptr)
-    {
-        m_processRunner->killProcess();
-    }
     if (m_activeRenderHelper)
     {
         m_activeRenderHelper->deleteLater();
         m_activeRenderHelper.clear();
-        cleanupTempFiles();
-        emit finished();
     }
+    if (m_processRunner != nullptr)
+    {
+        m_processRunner->killProcess();
+    }
+    cleanupTempFiles();
+    emitFinishedOnce();
 }
 
 void ManualRenderer::onBitrateCheckResponse(bool accepted, const QString& pass1, const QString& pass2)
@@ -628,7 +652,7 @@ void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
     {
         cleanupTempFiles();
         emit logMessage("Ручной рендер отменен пользователем.", LogCategory::APP);
-        emit finished();
+        emitFinishedOnce();
         return;
     }
 
@@ -640,7 +664,7 @@ void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
         }
         emit logMessage(QString("Ошибка процесса на этапе. Код: %1").arg(exitCode), LogCategory::APP, LogLevel::Error);
         cleanupTempFiles();
-        emit finished();
+        emitFinishedOnce();
         return;
     }
 
@@ -685,7 +709,7 @@ void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
         emit logMessage(QStringLiteral("Рендер успешно завершен. Файл сохранён: %1")
                             .arg(QDir::toNativeSeparators(m_finalOutputMp4)),
                         LogCategory::APP, LogLevel::Success);
-        emit finished();
+        emitFinishedOnce();
         break;
 
     default:
@@ -793,7 +817,7 @@ void ManualRenderer::onBitrateCheckFinished(RerenderDecision decision, const Ren
     if (m_cancelled)
     {
         cleanupTempFiles();
-        emit finished();
+        emitFinishedOnce();
         return;
     }
     if (decision == RerenderDecision::Rerender)

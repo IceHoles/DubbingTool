@@ -452,7 +452,8 @@ void ManualAssembler::assembleTvoeMaster()
                  ext == QLatin1String("mov") || ext == QLatin1String("ts"));
 
             const int videoFileIndex = nextFileIndex++;
-            trackOrder << QStringLiteral("%1:%2").arg(videoFileIndex).arg(videoTrackId);
+            const int orderTrackId = isContainer ? videoTrackId : 0;
+            trackOrder << QStringLiteral("%1:%2").arg(videoFileIndex).arg(orderTrackId);
 
             if (isContainer)
             {
@@ -686,7 +687,8 @@ void ManualAssembler::assemble()
         const bool isContainer = (ext == "mp4" || ext == "mkv" || ext == "m4v" || ext == "mov" || ext == "ts");
 
         videoFileIndex = nextFileIndex++;
-        trackOrder << QString("%1:%2").arg(videoFileIndex).arg(videoTrackId);
+        const int orderTrackId = isContainer ? videoTrackId : 0;
+        trackOrder << QString("%1:%2").arg(videoFileIndex).arg(orderTrackId);
 
         if (isContainer)
         {

@@ -38,6 +38,7 @@ void SettingsDialog::loadSettings()
     ui->projectDirectoryEdit->setText(settings.projectDirectory());
 
     m_renderPresets = settings.renderPresets();
+    m_currentPresetRow = -1;
     ui->renderPresetsList->clear();
     for (const auto& preset : m_renderPresets)
     {
@@ -63,7 +64,7 @@ void SettingsDialog::loadSettings()
 
 void SettingsDialog::accept()
 {
-    if (!applyCurrentPresetEdits(false))
+    if (!applyCurrentPresetEdits(true))
     {
         return;
     }
@@ -179,6 +180,24 @@ void SettingsDialog::on_browseProjectDirectoryButton_clicked()
 
 void SettingsDialog::on_renderPresetsList_currentRowChanged(int currentRow)
 {
+    if (m_currentPresetRow >= 0 && m_currentPresetRow < m_renderPresets.size() && m_currentPresetRow != currentRow)
+    {
+        const QString prevName = ui->renderPresetNameEdit->text().trimmed();
+        if (!prevName.isEmpty())
+        {
+            m_renderPresets[m_currentPresetRow].name = prevName;
+            m_renderPresets[m_currentPresetRow].commandPass1 = ui->renderPresetCommandEdit_Pass1->toPlainText();
+            m_renderPresets[m_currentPresetRow].commandPass2 = ui->renderPresetCommandEdit_Pass2->toPlainText();
+            m_renderPresets[m_currentPresetRow].targetBitrateKbps = ui->targetBitrateSpinBox->value();
+            if (QListWidgetItem* prevItem = ui->renderPresetsList->item(m_currentPresetRow))
+            {
+                prevItem->setText(prevName);
+            }
+        }
+    }
+
+    m_currentPresetRow = currentRow;
+
     if (currentRow < 0 || currentRow >= m_renderPresets.size())
     {
         ui->renderPresetNameEdit->clear();
@@ -260,6 +279,7 @@ void SettingsDialog::on_deleteRenderPresetButton_clicked()
                               QMessageBox::Yes | QMessageBox::No);
     if (reply == QMessageBox::Yes)
     {
+        m_currentPresetRow = -1;
         m_renderPresets.removeAt(currentRow);
         delete ui->renderPresetsList->takeItem(currentRow);
     }
@@ -295,6 +315,7 @@ void SettingsDialog::on_resetRenderPresetsButton_clicked()
         }
     }
 
+    m_currentPresetRow = -1;
     ui->renderPresetsList->clear();
     for (const auto& preset : m_renderPresets)
     {

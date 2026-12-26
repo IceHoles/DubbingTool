@@ -39,6 +39,7 @@ private:
 
     Ui::SettingsDialog* ui;
     QList<RenderPreset> m_renderPresets;
+    int m_currentPresetRow = -1;
 };
 
 #endif // SETTINGSDIALOG_H

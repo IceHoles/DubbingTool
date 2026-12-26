@@ -568,7 +568,7 @@ void TelegramFormatterTest::parseOverlappingMarkers_doesNotDuplicateText()
         TelegramFormatter::createTdMimeDataFromMarkdown(QStringLiteral(">foo **bar< baz**")));
     QVERIFY(mime != nullptr);
     const QString text = QString::fromUtf8(mime->data(QStringLiteral("application/x-td-field-text")));
-    QVERIFY(text.count(QStringLiteral("baz")) <= 1);
+    QCOMPARE(text.count(QStringLiteral("baz")), 1);
 }
 
 void TelegramFormatterTest::malformedHugeTagSize_doesNotCrash()

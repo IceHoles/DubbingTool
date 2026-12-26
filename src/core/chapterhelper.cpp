@@ -518,9 +518,12 @@ bool ChapterHelper::writeMatroskaChapterXml(const QList<ChapterMarker>& chapters
     ts << "    <EditionFlagHidden>0</EditionFlagHidden>\n";
     ts << "    <EditionFlagDefault>1</EditionFlagDefault>\n";
     ts << "    <EditionFlagOrdered>0</EditionFlagOrdered>\n";
-    for (int i = 0; i < chapters.size(); ++i)
+    QList<ChapterMarker> sortedChapters = chapters;
+    std::sort(sortedChapters.begin(), sortedChapters.end(),
+              [](const ChapterMarker& a, const ChapterMarker& b) { return a.startNs < b.startNs; });
+    for (int i = 0; i < sortedChapters.size(); ++i)
     {
-        const ChapterMarker& ch = chapters.at(i);
+        const ChapterMarker& ch = sortedChapters.at(i);
         ts << "    <ChapterAtom>\n";
         ts << "      <ChapterUID>" << uidFromIndex(i) << "</ChapterUID>\n";
         ts << "      <ChapterTimeStart>" << chapterTimeStartStringForMkvmerge(ch.startNs) << "</ChapterTimeStart>\n";
@@ -545,11 +548,8 @@ bool ChapterHelper::writeFfmetadata(const QList<ChapterMarker>& chapters, qint64
     QList<ChapterMarker> sortedChapters = chapters;
     std::sort(sortedChapters.begin(), sortedChapters.end(),
               [](const ChapterMarker& a, const ChapterMarker& b) { return a.startNs < b.startNs; });
-    qint64 durNs = durationNs;
-    if (durNs <= 0)
-    {
-        durNs = sortedChapters.last().startNs + 1000000000LL; // +1s fallback
-    }
+    const qint64 minDurNs = qMax<qint64>(0, sortedChapters.last().startNs) + 1000000000LL;
+    const qint64 durNs = qMax(durationNs, minDurNs);
 
     QFile f(outPath);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
@@ -596,9 +596,12 @@ bool ChapterHelper::writeOgmChapterText(const QList<ChapterMarker>& chapters, co
     QTextStream ts(&f);
     ts.setEncoding(QStringConverter::Utf8);
 
-    for (qsizetype i = 0; i < chapters.size(); ++i)
+    QList<ChapterMarker> sortedChapters = chapters;
+    std::sort(sortedChapters.begin(), sortedChapters.end(),
+              [](const ChapterMarker& a, const ChapterMarker& b) { return a.startNs < b.startNs; });
+    for (qsizetype i = 0; i < sortedChapters.size(); ++i)
     {
-        const ChapterMarker& ch = chapters.at(i);
+        const ChapterMarker& ch = sortedChapters.at(i);
         qint64 totalMs = qMax<qint64>(0, ch.startNs) / 1000000LL;
         qint64 ms = totalMs % 1000;
         qint64 s = (totalMs / 1000) % 60;
@@ -677,7 +680,8 @@ bool ChapterHelper::applyChaptersToMp4(const QString& mp4Path, const QList<Chapt
     args << QStringLiteral("-y") << QStringLiteral("-i") << inputForChapterMux << QStringLiteral("-i")
          << QFileInfo(ffmetaPath).absoluteFilePath() << QStringLiteral("-map") << QStringLiteral("0:v")
          << QStringLiteral("-map") << QStringLiteral("0:a?") << QStringLiteral("-map_chapters") << QStringLiteral("1")
-         << QStringLiteral("-codec") << QStringLiteral("copy") << QFileInfo(tmpPath).absoluteFilePath();
+         << QStringLiteral("-codec") << QStringLiteral("copy") << QStringLiteral("-movflags")
+         << QStringLiteral("+faststart") << QFileInfo(tmpPath).absoluteFilePath();
 
     QByteArray errOut;
     if (!proc->executeAndWait(ffmpegPath, args, errOut, kRemuxTimeoutMs))
@@ -716,12 +720,14 @@ bool ChapterHelper::applyChaptersToMp4(const QString& mp4Path, const QList<Chapt
     }
     if (!QFile::rename(tmpPath, mp4Path))
     {
-        QFile::rename(backupPath, mp4Path);
+        const bool restored = QFile::rename(backupPath, mp4Path);
         QFile::remove(ffmetaPath);
         QFile::remove(stripPath);
         if (errorMessage)
         {
-            *errorMessage = QStringLiteral("rename failed; original restored");
+            *errorMessage = restored
+                                ? QStringLiteral("rename failed; original restored")
+                                : QStringLiteral("rename failed; backup at %1, temp at %2").arg(backupPath, tmpPath);
         }
         return false;
     }

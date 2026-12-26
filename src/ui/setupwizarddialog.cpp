@@ -321,6 +321,15 @@ void SetupWizardDialog::buildPresetPage()
     {
         m_presetCombo->addItem(preset.name);
     }
+    const QString lastPreset = QSettings().value(QStringLiteral("manualRender/lastUsedPreset")).toString();
+    if (!lastPreset.isEmpty())
+    {
+        const int idx = m_presetCombo->findText(lastPreset);
+        if (idx >= 0)
+        {
+            m_presetCombo->setCurrentIndex(idx);
+        }
+    }
     groupLayout->addWidget(m_presetCombo);
 
     auto* hint = new QLabel("• NVIDIA — для видеокарт NVIDIA (быстро, хорошее качество)\n"
@@ -419,6 +428,14 @@ void SetupWizardDialog::slotBrowseTool(int32_t toolIndex)
     if (!path.isEmpty())
     {
         updateToolStatus(toolIndex, path);
+        if (toolIndex == 0 && m_tools.size() >= 2)
+        {
+            const QString siblingFfprobe = QDir(QFileInfo(path).absolutePath()).filePath(QStringLiteral("ffprobe.exe"));
+            if (QFileInfo::exists(siblingFfprobe))
+            {
+                updateToolStatus(1, siblingFfprobe);
+            }
+        }
         updateNextButtonState();
     }
 }

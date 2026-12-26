@@ -103,6 +103,16 @@ ManualAssemblyWidget::~ManualAssemblyWidget()
     delete ui;
 }
 
+void ManualAssemblyWidget::refreshToolAvailability()
+{
+    const bool hasNugenAmb = AppSettings::instance().isNugenAmbAvailable();
+    ui->normalizeAudioCheckBox->setEnabled(hasNugenAmb);
+    if (!hasNugenAmb)
+    {
+        ui->normalizeAudioCheckBox->setChecked(false);
+    }
+}
+
 void ManualAssemblyWidget::probeVideoAudioTracks(const QString& videoPath, bool autoPrompt)
 {
     if (videoPath.isEmpty() || !QFileInfo::exists(videoPath))
@@ -117,13 +127,14 @@ void ManualAssemblyWidget::probeVideoAudioTracks(const QString& videoPath, bool 
         m_selectedVideoAudioTrackId = -1;
         m_hasAudioInVideo = false;
         m_isProbingVideo = false;
+        m_hasProbedCurrentVideo = false;
         m_notifyIfNoAudio = false;
         ui->selectAudioFromVideoButton->setEnabled(false);
         ui->originalAudioPathEdit->setPlaceholderText(QString());
         return;
     }
 
-    if (videoPath == m_lastProbedVideoPath && (m_isProbingVideo || !m_videoAudioTracks.isEmpty()))
+    if (videoPath == m_lastProbedVideoPath && (m_isProbingVideo || m_hasProbedCurrentVideo))
     {
         return;
     }
@@ -135,7 +146,11 @@ void ManualAssemblyWidget::probeVideoAudioTracks(const QString& videoPath, bool 
     m_selectedVideoAudioTrackId = -1;
     m_hasAudioInVideo = false;
     m_isProbingVideo = true;
-    ui->originalAudioPathEdit->setPlaceholderText("Анализ дорожек видео...");
+    m_hasProbedCurrentVideo = false;
+    if (!ui->tvoeModeCheckBox->isChecked())
+    {
+        ui->originalAudioPathEdit->setPlaceholderText("Анализ дорожек видео...");
+    }
 
     const QString ext = QFileInfo(videoPath).suffix().toLower();
     if (ext != "mp4" && ext != "mkv" && ext != "m4v" && ext != "mov" && ext != "ts")
@@ -161,15 +176,18 @@ void ManualAssemblyWidget::probeVideoAudioTracks(const QString& videoPath, bool 
 
 void ManualAssemblyWidget::onMediaProbeFinished(const QString& filePath, const MediaProbeResult& result)
 {
+    if (filePath != m_lastProbedVideoPath)
+    {
+        return;
+    }
+
     m_isProbingVideo = false;
 
-    if (filePath != m_lastProbedVideoPath || !result.ok)
+    if (!result.ok)
     {
-        if (filePath == m_lastProbedVideoPath && !result.ok)
-        {
-            ui->originalAudioPathEdit->setPlaceholderText(QString());
-            ui->selectAudioFromVideoButton->setEnabled(false);
-        }
+        m_hasProbedCurrentVideo = false;
+        ui->originalAudioPathEdit->setPlaceholderText(QString());
+        ui->selectAudioFromVideoButton->setEnabled(false);
         if (m_notifyIfNoAudio)
         {
             m_notifyIfNoAudio = false;
@@ -177,6 +195,8 @@ void ManualAssemblyWidget::onMediaProbeFinished(const QString& filePath, const M
         }
         return;
     }
+
+    m_hasProbedCurrentVideo = true;
 
     if (!result.videoTracks.isEmpty())
     {
@@ -235,7 +255,13 @@ void ManualAssemblyWidget::onMediaProbeFinished(const QString& filePath, const M
         {
             if (m_autoPromptAudio || userExplicitlyClicked)
             {
-                promptUserForAudioTrack(m_videoAudioTracks);
+                const AudioPromptResult promptRes = promptUserForAudioTrack(m_videoAudioTracks);
+                if (promptRes == AudioPromptResult::Cancelled)
+                {
+                    ui->originalAudioPathEdit->setPlaceholderText(
+                        QString("Из видео: найдено %1 аудиодорожек (нажмите «Из видео...»)")
+                            .arg(m_videoAudioTracks.size()));
+                }
             }
             else
             {
@@ -441,6 +467,10 @@ void ManualAssemblyWidget::updateAutoOutputName(const QString& videoPath)
 
 void ManualAssemblyWidget::dragEnterEvent(QDragEnterEvent* event)
 {
+    if (!ui->assembleButton->isEnabled())
+    {
+        return;
+    }
     if (event->mimeData()->hasUrls())
     {
         static const QSet<QString> supportedExts = {
@@ -489,6 +519,7 @@ void ManualAssemblyWidget::dropEvent(QDropEvent* event)
     const QSet<QString> fontExts = {QStringLiteral("ttf"), QStringLiteral("otf"), QStringLiteral("ttc")};
 
     QString droppedVideoPath;
+    QStringList droppedAudioPaths;
 
     for (const QUrl& url : urls)
     {
@@ -510,17 +541,7 @@ void ManualAssemblyWidget::dropEvent(QDropEvent* event)
         }
         else if (audioExts.contains(ext))
         {
-            if (tvoeMode || ext == QLatin1String("wav") || ext == QLatin1String("w64") ||
-                ui->russianAudioPathEdit->text().trimmed().isEmpty())
-            {
-                ui->russianAudioPathEdit->setText(path);
-                ui->includeRussianAudioCheckBox->setChecked(true);
-            }
-            else
-            {
-                ui->originalAudioPathEdit->setText(path);
-                ui->includeOriginalAudioCheckBox->setChecked(true);
-            }
+            droppedAudioPaths.append(path);
         }
         else if (subExts.contains(ext))
         {
@@ -574,6 +595,67 @@ void ManualAssemblyWidget::dropEvent(QDropEvent* event)
                     item->setData(Qt::UserRole, path);
                     item->setToolTip(path);
                 }
+            }
+        }
+    }
+
+    if (!droppedAudioPaths.isEmpty())
+    {
+        if (tvoeMode)
+        {
+            ui->russianAudioPathEdit->setText(droppedAudioPaths.last());
+            ui->includeRussianAudioCheckBox->setChecked(true);
+        }
+        else if (droppedAudioPaths.size() == 1)
+        {
+            const QString& path = droppedAudioPaths.first();
+            const QString ext = QFileInfo(path).suffix().toLower();
+            if (ext == QLatin1String("wav") || ext == QLatin1String("w64") ||
+                ui->russianAudioPathEdit->text().trimmed().isEmpty())
+            {
+                ui->russianAudioPathEdit->setText(path);
+                ui->includeRussianAudioCheckBox->setChecked(true);
+            }
+            else
+            {
+                ui->originalAudioPathEdit->setText(path);
+                ui->includeOriginalAudioCheckBox->setChecked(true);
+            }
+        }
+        else
+        {
+            QString rusCandidate;
+            QString origCandidate;
+            for (const QString& path : droppedAudioPaths)
+            {
+                const QString ext = QFileInfo(path).suffix().toLower();
+                const QString baseLower = QFileInfo(path).fileName().toLower();
+                const bool looksRussian = ext == QLatin1String("wav") || ext == QLatin1String("w64") ||
+                                          baseLower.contains(QLatin1String("rus")) ||
+                                          baseLower.contains(QString::fromUtf8("рус"));
+                if (rusCandidate.isEmpty() && (looksRussian || !origCandidate.isEmpty()))
+                {
+                    rusCandidate = path;
+                }
+                else if (origCandidate.isEmpty())
+                {
+                    origCandidate = path;
+                }
+            }
+            if (rusCandidate.isEmpty())
+            {
+                rusCandidate = droppedAudioPaths.first();
+                if (origCandidate == rusCandidate)
+                {
+                    origCandidate = (droppedAudioPaths.size() > 1) ? droppedAudioPaths.at(1) : QString();
+                }
+            }
+            ui->russianAudioPathEdit->setText(rusCandidate);
+            ui->includeRussianAudioCheckBox->setChecked(true);
+            if (!origCandidate.isEmpty())
+            {
+                ui->originalAudioPathEdit->setText(origCandidate);
+                ui->includeOriginalAudioCheckBox->setChecked(true);
             }
         }
     }

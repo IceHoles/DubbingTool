@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QMutexLocker>
 #include <QStandardPaths>
 
 #include <qprocess.h>
@@ -68,6 +69,7 @@ AppSettings::AppSettings(QObject* parent) : QObject(parent)
 
 void AppSettings::load()
 {
+    QMutexLocker lock(&m_mutex);
     QSettings settings;
 
     m_setupCompleted = settings.value("general/setupCompleted", false).toBool();
@@ -157,6 +159,7 @@ void AppSettings::load()
 
 void AppSettings::save()
 {
+    QMutexLocker lock(&m_mutex);
     QSettings settings;
     settings.setValue("webUi/host", m_qbittorrentHost);
     settings.setValue("webUi/port", m_qbittorrentPort);
@@ -239,6 +242,7 @@ void AppSettings::loadDefaults()
 
 RenderPreset AppSettings::findRenderPreset(const QString& name) const
 {
+    QMutexLocker lock(&m_mutex);
     for (const auto& preset : m_renderPresets)
     {
         if (preset.name == name)
@@ -250,66 +254,82 @@ RenderPreset AppSettings::findRenderPreset(const QString& name) const
 // Геттеры и сеттеры
 QSet<LogCategory> AppSettings::enabledLogCategories() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_enabledLogCategories;
 }
 void AppSettings::setEnabledLogCategories(const QSet<LogCategory>& categories)
 {
+    QMutexLocker lock(&m_mutex);
     m_enabledLogCategories = categories;
 }
 QString AppSettings::qbittorrentHost() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_qbittorrentHost;
 }
 void AppSettings::setQbittorrentHost(const QString& host)
 {
+    QMutexLocker lock(&m_mutex);
     m_qbittorrentHost = host;
 }
 int AppSettings::qbittorrentPort() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_qbittorrentPort;
 }
 void AppSettings::setQbittorrentPort(int port)
 {
+    QMutexLocker lock(&m_mutex);
     m_qbittorrentPort = port;
 }
 QString AppSettings::qbittorrentUser() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_qbittorrentUser;
 }
 void AppSettings::setQbittorrentUser(const QString& user)
 {
+    QMutexLocker lock(&m_mutex);
     m_qbittorrentUser = user;
 }
 QString AppSettings::qbittorrentPassword() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_qbittorrentPassword;
 }
 void AppSettings::setQbittorrentPassword(const QString& password)
 {
+    QMutexLocker lock(&m_mutex);
     m_qbittorrentPassword = password;
 }
 QString AppSettings::mkvmergePath() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_mkvmergePath;
 }
 void AppSettings::setMkvmergePath(const QString& path)
 {
+    QMutexLocker lock(&m_mutex);
     m_mkvmergePath = path;
 }
 QString AppSettings::mkvextractPath() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_mkvextractPath;
 }
 void AppSettings::setMkvextractPath(const QString& path)
 {
+    QMutexLocker lock(&m_mutex);
     m_mkvextractPath = path;
 }
 QString AppSettings::ffmpegPath() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_ffmpegPath;
 }
 void AppSettings::setFfmpegPath(const QString& path)
 {
+    QMutexLocker lock(&m_mutex);
     if (m_ffmpegPath != path)
     {
         m_ffmpegPath = path;
@@ -320,6 +340,7 @@ void AppSettings::setFfmpegPath(const QString& path)
 
 QString AppSettings::ffprobePath() const
 {
+    QMutexLocker lock(&m_mutex);
     // 1. Ищем в tools/ рядом с exe
     const QString kAppDir = QCoreApplication::applicationDirPath();
     QString candidate = QDir(kAppDir).filePath("tools/ffprobe.exe");
@@ -355,58 +376,72 @@ QString AppSettings::ffprobePath() const
 }
 QString AppSettings::qbittorrentPath() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_qbittorrentPath;
 }
 void AppSettings::setQbittorrentPath(const QString& path)
 {
+    QMutexLocker lock(&m_mutex);
     m_qbittorrentPath = path;
 }
 QString AppSettings::nugenAmbPath() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_nugenAmbPath;
 }
 void AppSettings::setNugenAmbPath(const QString& path)
 {
+    QMutexLocker lock(&m_mutex);
     m_nugenAmbPath = path;
 }
 QString AppSettings::mp4boxPath() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_mp4boxPath;
 }
 void AppSettings::setMp4boxPath(const QString& path)
 {
+    QMutexLocker lock(&m_mutex);
     m_mp4boxPath = path;
 }
 bool AppSettings::deleteTempFiles() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_deleteTempFiles;
 }
 void AppSettings::setDeleteTempFiles(bool enabled)
 {
+    QMutexLocker lock(&m_mutex);
     m_deleteTempFiles = enabled;
 }
 UserFileAction AppSettings::userFileAction() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_userFileAction;
 }
 void AppSettings::setUserFileAction(UserFileAction action)
 {
+    QMutexLocker lock(&m_mutex);
     m_userFileAction = action;
 }
 QString AppSettings::projectDirectory() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_projectDirectory;
 }
 void AppSettings::setProjectDirectory(const QString& directory)
 {
+    QMutexLocker lock(&m_mutex);
     m_projectDirectory = directory;
 }
 QString AppSettings::effectiveProjectDirectory() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_projectDirectory.isEmpty() ? QStringLiteral("downloads") : m_projectDirectory;
 }
 bool AppSettings::isNugenAmbAvailable() const
 {
+    QMutexLocker lock(&m_mutex);
     if (m_nugenAmbPath.isEmpty())
     {
         return false;
@@ -423,14 +458,17 @@ bool AppSettings::isNugenAmbAvailable() const
 }
 QList<RenderPreset> AppSettings::renderPresets() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_renderPresets;
 }
 void AppSettings::setRenderPresets(const QList<RenderPreset>& presets)
 {
+    QMutexLocker lock(&m_mutex);
     m_renderPresets = presets;
 }
 bool AppSettings::hasAacAtCodec() const
 {
+    QMutexLocker lock(&m_mutex);
     if (!m_aacAtCodecChecked)
     {
         m_aacAtCodecChecked = true;
@@ -455,10 +493,12 @@ bool AppSettings::hasAacAtCodec() const
 
 bool AppSettings::isSetupCompleted() const
 {
+    QMutexLocker lock(&m_mutex);
     return m_setupCompleted;
 }
 
 void AppSettings::setSetupCompleted(bool completed)
 {
+    QMutexLocker lock(&m_mutex);
     m_setupCompleted = completed;
 }

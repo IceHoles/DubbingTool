@@ -53,7 +53,9 @@ void StyleSelectorDialog::analyzeFile(const QString& filePath)
         }
         if (trimmed.startsWith(QLatin1String("[Fonts]")) || trimmed.startsWith(QLatin1String("[Graphics]")))
         {
-            break; // Дальше нет смысла искать
+            inStyles = false;
+            inEvents = false;
+            continue;
         }
         if (trimmed.startsWith(QLatin1Char('[')))
         {

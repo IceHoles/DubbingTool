@@ -27,6 +27,7 @@ public:
 
     /// Clears the font attachment list (e.g. after a successful MKV build for the next episode).
     void clearFontsList();
+    void refreshToolAvailability();
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -71,6 +72,7 @@ private:
     QStringList m_tvoeSelectedSignStyles;
     bool m_autoPromptAudio = false;
     bool m_isProbingVideo = false;
+    bool m_hasProbedCurrentVideo = false;
     bool m_notifyIfNoAudio = false;
     QList<MediaTrackInfo> m_videoAudioTracks;
     int m_selectedVideoTrackId = -1;

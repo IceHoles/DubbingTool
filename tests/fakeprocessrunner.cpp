@@ -25,9 +25,10 @@ bool FakeProcessRunner::wasKilled() const
 
 void FakeProcessRunner::startProcess(const QString& program, const QStringList& arguments)
 {
-    Q_UNUSED(m_workingDir);
+    const QString workingDir = m_workingDir;
+    m_workingDir.clear();
     m_wasKilled = false;
-    m_starts.append({program, arguments});
+    m_starts.append({program, arguments, workingDir});
 
     int code = m_asyncExitCode;
     QProcess::ExitStatus status = m_asyncExitStatus;
@@ -49,7 +50,7 @@ void FakeProcessRunner::startProcess(const QString& program, const QStringList& 
 bool FakeProcessRunner::executeAndWait(const QString& program, const QStringList& arguments, QByteArray& output,
                                        int timeoutMs)
 {
-    Q_UNUSED(m_workingDir);
+    m_workingDir.clear();
     m_wasKilled = false;
     m_executes.append({program, arguments, timeoutMs});
 

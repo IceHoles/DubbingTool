@@ -160,17 +160,34 @@ bool AssProcessor::processFromTwoSources(const QString& subsInputPath, const QSt
     int playResXSigns = 0;
     QStringList headers;
     QStringList fullSubsEvents;
+    QStringList trailingSections;
     bool inEvents = false;
+    bool afterEvents = false;
 
     while (!inDialogues.atEnd())
     {
         QString line = inDialogues.readLine();
+        const QString trimmed = line.trimmed();
         if (line.startsWith("PlayResX:"))
             playResX = line.split(':').last().trimmed().toInt();
-        if (line.trimmed() == "[Events]")
+        if (trimmed == "[Events]")
+        {
             inEvents = true;
+            afterEvents = false;
+            headers << line;
+            continue;
+        }
+        if (inEvents && trimmed.startsWith(QLatin1Char('[')))
+        {
+            inEvents = false;
+            afterEvents = true;
+        }
 
-        if (!inEvents || !line.startsWith("Dialogue:"))
+        if (afterEvents)
+        {
+            trailingSections << line;
+        }
+        else if (!inEvents || !line.startsWith("Dialogue:"))
         {
             headers << line;
         }
@@ -219,7 +236,14 @@ bool AssProcessor::processFromTwoSources(const QString& subsInputPath, const QSt
             signsStyles.append(line);
         }
         if (trimmed == "[Events]")
+        {
             inEvents = true;
+            continue;
+        }
+        if (inEvents && trimmed.startsWith(QLatin1Char('[')))
+        {
+            inEvents = false;
+        }
         if (inEvents && line.startsWith("Dialogue:"))
         {
             fullSubsEvents.append(line);
@@ -228,9 +252,18 @@ bool AssProcessor::processFromTwoSources(const QString& subsInputPath, const QSt
     }
     signsFile.close();
 
-    // Слияние отсутствующих стилей из надписей в общий заголовок [V4+ Styles]
+    // Слияние отсутствующих стилей из надписей в общий заголовок [V4+ Styles] (по имени стиля!)
     if (!signsStyles.isEmpty())
     {
+        auto extractStyleName = [](const QString& styleLine) -> QString
+        {
+            const qsizetype commaPos = styleLine.indexOf(QLatin1Char(','));
+            const QString head = (commaPos >= 0) ? styleLine.left(commaPos) : styleLine;
+            const qsizetype colonPos = head.indexOf(QLatin1Char(':'));
+            return (colonPos >= 0 ? head.mid(colonPos + 1) : head).trimmed().toLower();
+        };
+
+        QSet<QString> existingStyleNames;
         qsizetype insertPos = -1;
         bool inHeaderStyles = false;
         for (qsizetype i = 0; i < headers.size(); ++i)
@@ -246,13 +279,23 @@ bool AssProcessor::processFromTwoSources(const QString& subsInputPath, const QSt
                 insertPos = i;
                 break;
             }
+            if (inHeaderStyles && headers.at(i).startsWith(QLatin1String("Style:")))
+            {
+                existingStyleNames.insert(extractStyleName(headers.at(i)));
+            }
+        }
+        if (inHeaderStyles && insertPos < 0)
+        {
+            insertPos = headers.size();
         }
         if (insertPos >= 0)
         {
             for (const QString& stLine : std::as_const(signsStyles))
             {
-                if (!headers.contains(stLine))
+                const QString nameKey = extractStyleName(stLine);
+                if (!nameKey.isEmpty() && !existingStyleNames.contains(nameKey))
                 {
+                    existingStyleNames.insert(nameKey);
                     headers.insert(insertPos++, stLine);
                 }
             }
@@ -267,8 +310,8 @@ bool AssProcessor::processFromTwoSources(const QString& subsInputPath, const QSt
                         LogCategory::APP);
 
     // 3. Записываем файлы
-    const bool okFull = writeAssFile(outputPathBase + "_full.ass", headers + fullSubsEvents);
-    const bool okSigns = writeAssFile(outputPathBase + "_signs.ass", headers + signsOnlyEvents);
+    const bool okFull = writeAssFile(outputPathBase + "_full.ass", headers + fullSubsEvents + trailingSections);
+    const bool okSigns = writeAssFile(outputPathBase + "_signs.ass", headers + signsOnlyEvents + trailingSections);
     return okFull && okSigns;
 }
 
@@ -413,12 +456,12 @@ bool AssProcessor::convertToSrt(const QString& inputAssPath, const QString& outp
         const int h = parts[0].toInt();
         const int m = parts[1].toInt();
         const QStringList secParts = parts[2].split(QLatin1Char('.'));
-        if (secParts.size() != 2)
+        if (secParts.isEmpty() || secParts.size() > 2)
         {
             return 0;
         }
         const int s = secParts[0].toInt();
-        QString frac = secParts[1];
+        QString frac = (secParts.size() == 2) ? secParts[1] : QStringLiteral("0");
         while (frac.length() < 3)
         {
             frac.append(QLatin1Char('0'));
@@ -494,8 +537,8 @@ bool AssProcessor::convertToSrt(const QString& inputAssPath, const QString& outp
         if (styleInfo.contains(style))
         {
             const auto& info = styleInfo.value(style);
-            const QString openingTags = info.first;   // e.g. <b><i>
-            const QString alignmentTag = info.second; // e.g. {\an8}
+            const QString openingTags = info.first; // e.g. <b><i>
+            const QString alignmentTag = text.contains(QLatin1String("{\\an")) ? QString() : info.second;
 
             QString closingTags;
             if (openingTags.contains(QLatin1String("<b>")))

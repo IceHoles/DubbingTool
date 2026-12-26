@@ -303,17 +303,35 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
 
     connect(ui->clearLogButton, &QPushButton::clicked, ui->logOutput, &QPlainTextEdit::clear);
 
-    QAction* settingsAction = new QAction("Настройки", this);
-    ui->menubar->addAction(settingsAction);
-    connect(settingsAction, &QAction::triggered, this, &MainWindow::openSettingsDialog);
+    m_settingsAction = new QAction("Настройки", this);
+    ui->menubar->addAction(m_settingsAction);
+    connect(m_settingsAction, &QAction::triggered, this, &MainWindow::openSettingsDialog);
 
-    QAction* setupWizardAction = new QAction("Мастер настройки", this);
-    ui->menubar->addAction(setupWizardAction);
-    connect(setupWizardAction, &QAction::triggered, this,
+    m_setupWizardAction = new QAction("Мастер настройки", this);
+    ui->menubar->addAction(m_setupWizardAction);
+    connect(m_setupWizardAction, &QAction::triggered, this,
             [this]()
             {
                 SetupWizardDialog wizard(this);
-                wizard.exec();
+                if (wizard.exec() == QDialog::Accepted)
+                {
+                    AppSettings::instance().load();
+                    if (m_manualRenderWidget)
+                    {
+                        m_manualRenderWidget->updateRenderPresets();
+                        m_manualRenderWidget->reloadLastUsedPreset();
+                    }
+                    const bool hasNugenAmb = AppSettings::instance().isNugenAmbAvailable();
+                    ui->normalizeAudioCheckBox->setEnabled(hasNugenAmb);
+                    if (!hasNugenAmb)
+                    {
+                        ui->normalizeAudioCheckBox->setChecked(false);
+                    }
+                    if (m_manualAssemblyWidget)
+                    {
+                        m_manualAssemblyWidget->refreshToolAvailability();
+                    }
+                }
             });
 
     connect(m_manualExtractionWidget, &ManualExtractionWidget::logMessage, this, &MainWindow::logMessage);
@@ -710,7 +728,7 @@ void MainWindow::on_cancelButton_clicked()
         logMessage("Отправка запроса на отмену...", LogCategory::APP);
         QMetaObject::invokeMethod(m_currentWorker, "cancelOperation", Qt::QueuedConnection);
     }
-    if (m_manualExtractionWidget)
+    if (m_manualExtractionWidget && m_manualExtractionWidget->isExtracting())
     {
         m_manualExtractionWidget->cancel();
     }
@@ -776,11 +794,12 @@ void MainWindow::on_startButton_clicked()
     config.normalizationEnabled = isNormalizationEnabled();
     config.srtMasterDecoupled = isSrtSubsDecoupled();
 
-    QThread* thread = new QThread(this);
+    QThread* thread = new QThread(nullptr);
     WorkflowManager* workflowManager =
         new WorkflowManager(currentTemplate, episodeForPost, episodeForSearch, settings, config);
 
     m_currentWorker = workflowManager; // Сохраняем указатель на текущего воркера
+    m_currentThread = thread;
     connect(
         workflowManager, &WorkflowManager::mkvPathUpdated, this,
         [this](const QString& path) { ui->mkvPathLineEdit->setText(path); }, Qt::QueuedConnection);
@@ -934,12 +953,13 @@ void MainWindow::openSettingsDialog()
 
         const bool hasNugenAmb = AppSettings::instance().isNugenAmbAvailable();
         ui->normalizeAudioCheckBox->setEnabled(hasNugenAmb);
+        if (!hasNugenAmb)
+        {
+            ui->normalizeAudioCheckBox->setChecked(false);
+        }
         if (m_manualAssemblyWidget)
         {
-            if (auto checkBox = m_manualAssemblyWidget->findChild<QCheckBox*>("normalizeAudioCheckBox"))
-            {
-                checkBox->setEnabled(hasNugenAmb);
-            }
+            m_manualAssemblyWidget->refreshToolAvailability();
         }
 
         // Также нужно обновить список пресетов в редакторе шаблонов,
@@ -1019,10 +1039,11 @@ void MainWindow::startManualAssembly()
     const QVariantMap params = m_manualAssemblyWidget->getParameters();
     const bool isTvoeMode = params.value(QStringLiteral("tvoeMode"), false).toBool();
 
-    QThread* thread = new QThread(this);
+    QThread* thread = new QThread(nullptr);
     ManualAssembler* worker = new ManualAssembler(params, nullptr);
 
     m_currentWorker = worker;
+    m_currentThread = thread;
     worker->moveToThread(thread);
 
     connect(thread, &QThread::started, worker, &ManualAssembler::start);
@@ -1057,10 +1078,11 @@ void MainWindow::startManualRender()
     switchToCancelMode();
     setUiEnabled(false);
 
-    QThread* thread = new QThread(this);
+    QThread* thread = new QThread(nullptr);
     ManualRenderer* worker = new ManualRenderer(m_manualRenderWidget->getParameters(), nullptr);
 
     m_currentWorker = worker;
+    m_currentThread = thread;
     worker->moveToThread(thread);
 
     connect(thread, &QThread::started, worker, &ManualRenderer::start);
@@ -1127,23 +1149,18 @@ void MainWindow::onChapterMarkersReady(const QList<ChapterMarker>& chapters, qin
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-    QSettings settings;
-    settings.setValue("ui/mainWindowGeometry", saveGeometry());
-    settings.setValue("ui/mainWindowState", saveState());
-    settings.setValue("ui/mainSplitterState", ui->mainSplitter->saveState());
-
-    AppSettings::instance().save();
-    settings.setValue("manualRender/lastUsedPreset", m_manualRenderWidget->getCurrentPresetName());
-    settings.setValue(QStringLiteral("manualRender/reencodeAudioAac"), m_manualRenderWidget->isReencodeAudioAac());
     if (m_manualExtractionWidget && m_manualExtractionWidget->isExtracting())
     {
         m_manualExtractionWidget->cancel();
     }
-    if (m_currentWorker)
+    if (m_currentWorker || m_currentThread)
     {
         logMessage("Запрошена отмена операции перед закрытием...", LogCategory::APP);
-        QThread* workerThread = m_currentWorker->thread();
-        QMetaObject::invokeMethod(m_currentWorker, "cancelOperation", Qt::QueuedConnection);
+        QPointer<QThread> workerThread = m_currentThread;
+        if (m_currentWorker)
+        {
+            QMetaObject::invokeMethod(m_currentWorker, "cancelOperation", Qt::QueuedConnection);
+        }
 
         if (workerThread && workerThread != QThread::currentThread())
         {
@@ -1158,6 +1175,15 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
         logMessage("Фоновый процесс остановлен.", LogCategory::APP);
     }
+
+    QSettings settings;
+    settings.setValue("ui/mainWindowGeometry", saveGeometry());
+    settings.setValue("ui/mainWindowState", saveState());
+    settings.setValue("ui/mainSplitterState", ui->mainSplitter->saveState());
+
+    AppSettings::instance().save();
+    settings.setValue("manualRender/lastUsedPreset", m_manualRenderWidget->getCurrentPresetName());
+    settings.setValue(QStringLiteral("manualRender/reencodeAudioAac"), m_manualRenderWidget->isReencodeAudioAac());
     event->accept();
 }
 
@@ -1250,28 +1276,27 @@ void MainWindow::onUserInputRequired(const UserInputRequest& request)
 {
     logMessage("Процесс приостановлен: требуются данные от пользователя.", LogCategory::APP);
 
+    MissingFilesDialog dialog(this);
+    dialog.setAudioPathVisible(request.audioFileRequired);
+    if (ui->audioPathLineEdit->text().isEmpty())
+    {
+        dialog.setAudioPrompt("Не удалось найти русскую аудиодорожку. Укажите путь к ней:");
+    }
+    else if (request.isWavRequired)
+    {
+        dialog.setAudioPrompt("Для SRT-мастера требуется несжатый WAV-файл:");
+    }
+
+    dialog.setMissingFonts(request.missingFonts);
+
+    dialog.setChaptersInputVisible(request.chaptersRequired);
+    if (request.chaptersRequired && !request.chaptersReason.isEmpty())
+    {
+        dialog.setChaptersPrompt(request.chaptersReason);
+    }
+
     for (;;)
     {
-        MissingFilesDialog dialog(this);
-
-        dialog.setAudioPathVisible(request.audioFileRequired);
-        if (ui->audioPathLineEdit->text().isEmpty())
-        {
-            dialog.setAudioPrompt("Не удалось найти русскую аудиодорожку. Укажите путь к ней:");
-        }
-        else if (request.isWavRequired)
-        {
-            dialog.setAudioPrompt("Для SRT-мастера требуется несжатый WAV-файл:");
-        }
-
-        dialog.setMissingFonts(request.missingFonts);
-
-        dialog.setChaptersInputVisible(request.chaptersRequired);
-        if (request.chaptersRequired && !request.chaptersReason.isEmpty())
-        {
-            dialog.setChaptersPrompt(request.chaptersReason);
-        }
-
         if (dialog.exec() != QDialog::Accepted)
         {
             logMessage("Пользователь отменил ввод данных. Процесс прерван.", LogCategory::APP);
@@ -1343,6 +1368,14 @@ void MainWindow::setUiEnabled(bool enabled)
     ui->createTemplateButton->setEnabled(enabled);
     ui->editTemplateButton->setEnabled(enabled);
     ui->deleteTemplateButton->setEnabled(enabled);
+    if (m_settingsAction)
+    {
+        m_settingsAction->setEnabled(enabled);
+    }
+    if (m_setupWizardAction)
+    {
+        m_setupWizardAction->setEnabled(enabled);
+    }
 
     if (m_manualAssemblyWidget)
     {
@@ -1365,12 +1398,12 @@ void MainWindow::finishWorkerProcess()
 
     logMessage("============ ПРОЦЕСС ЗАВЕРШЕН ============", LogCategory::APP);
 
-    if (m_currentWorker)
+    if (m_currentThread)
     {
-        if (m_currentWorker->thread())
-            m_currentWorker->thread()->quit();
-        m_currentWorker = nullptr;
+        m_currentThread->quit();
     }
+    m_currentWorker = nullptr;
+    m_currentThread = nullptr;
 
     restoreUiAfterFinish();
 }

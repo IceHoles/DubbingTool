@@ -35,6 +35,7 @@ private slots:
     void testTvoeAssemblyRejectsLossyAudio();
     void testEmptyRussianAudioSkipsConversion();
     void testAssToSrtNestedTagsAndChronologicalSort();
+    void testAssProcessFromTwoSourcesPreservesTrailingSectionsAndDedupsStyles();
 };
 
 void ManualAssemblerTest::initTestCase()
@@ -797,6 +798,62 @@ void ManualAssemblerTest::testAssToSrtNestedTagsAndChronologicalSort()
     QVERIFY(!content.contains(QStringLiteral("</b></i>")));
     QVERIFY(!content.contains(QStringLiteral("SkipSign")));
     QVERIFY(content.indexOf(QStringLiteral("First")) < content.indexOf(QStringLiteral("Second")));
+}
+
+void ManualAssemblerTest::testAssProcessFromTwoSourcesPreservesTrailingSectionsAndDedupsStyles()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString baseAss = tempDir.filePath(QStringLiteral("base.ass"));
+    const QString signsAss = tempDir.filePath(QStringLiteral("signs.ass"));
+    const QString outBase = tempDir.filePath(QStringLiteral("merged"));
+    const QString outFullAss = outBase + QStringLiteral("_full.ass");
+
+    QFile fBase(baseAss);
+    QVERIFY(fBase.open(QIODevice::WriteOnly | QIODevice::Text));
+    fBase.write("[Script Info]\n"
+                "ScriptType: v4.00+\n\n"
+                "[V4+ Styles]\n"
+                "Format: Name, Fontname, Fontsize\n"
+                "Style: Default,Arial,20\n\n"
+                "[Events]\n"
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,BaseLine\n\n"
+                "[Aegisub Extradata]\n"
+                "Data: 1,aegisub_key,val\n");
+    fBase.close();
+
+    QFile fSigns(signsAss);
+    QVERIFY(fSigns.open(QIODevice::WriteOnly | QIODevice::Text));
+    fSigns.write("[Script Info]\n"
+                 "ScriptType: v4.00+\n\n"
+                 "[V4+ Styles]\n"
+                 "Format: Name, Fontname, Fontsize\n"
+                 "Style: Default,Times,24\n"
+                 "Style: SignStyle,Impact,30\n\n"
+                 "[Events]\n"
+                 "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                 "Dialogue: 0,0:00:03.00,0:00:04.00,SignStyle,,0,0,0,,SignLine\n");
+    fSigns.close();
+
+    AssProcessor processor;
+    ReleaseTemplate tpl;
+    QVERIFY(processor.processFromTwoSources(baseAss, signsAss, outBase, tpl));
+
+    QFile fOut(outFullAss);
+    QVERIFY(fOut.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString content = QString::fromUtf8(fOut.readAll());
+
+    const qsizetype baseLinePos = content.indexOf(QStringLiteral("BaseLine"));
+    const qsizetype signLinePos = content.indexOf(QStringLiteral("SignLine"));
+    const qsizetype extradataPos = content.indexOf(QStringLiteral("[Aegisub Extradata]"));
+    QVERIFY(baseLinePos >= 0 && signLinePos >= 0 && extradataPos >= 0);
+    QVERIFY(baseLinePos < extradataPos);
+    QVERIFY(signLinePos < extradataPos);
+
+    QCOMPARE(content.count(QStringLiteral("Style: Default,")), 1);
+    QCOMPARE(content.count(QStringLiteral("Style: SignStyle,")), 1);
 }
 
 QTEST_MAIN(ManualAssemblerTest)

@@ -114,6 +114,9 @@ private:
     qint64 m_lastChapterDurationNs = 0;
 
     QPointer<QObject> m_currentWorker;
+    QPointer<QThread> m_currentThread;
+    QAction* m_settingsAction = nullptr;
+    QAction* m_setupWizardAction = nullptr;
 
     QDateTime m_logLastProgressTime;
     int m_logLastProgressBlockNumber = -1;

@@ -44,6 +44,15 @@ ManualExtractionWidget::ManualExtractionWidget(QWidget* parent)
 
     connect(ui->browseButton, &QPushButton::clicked, this, &ManualExtractionWidget::onBrowseClicked);
     connect(ui->extractButton, &QPushButton::clicked, this, &ManualExtractionWidget::onExtractClicked);
+    connect(ui->inputPathEdit, &QLineEdit::editingFinished, this,
+            [this]()
+            {
+                const QString path = ui->inputPathEdit->text().trimmed();
+                if (!path.isEmpty() && QFileInfo::exists(path) && path != m_currentFile && !m_isExtracting)
+                {
+                    scanFile(path);
+                }
+            });
     connect(m_processManager, &ProcessManager::processFinished, this, &ManualExtractionWidget::onProcessFinished);
     connect(m_processManager, &ProcessManager::processOutput, this, &ManualExtractionWidget::onProcessStdOut);
     connect(m_processManager, &ProcessManager::processStdErr, this, &ManualExtractionWidget::onProcessStdErr);
@@ -122,7 +131,7 @@ void ManualExtractionWidget::onBrowseClicked()
         lastDir = QFileInfo(ui->inputPathEdit->text()).absolutePath();
     }
 
-    QString path = QFileDialog::getOpenFileName(this, "Выбор файла", lastDir, "Video (*.mkv *.mp4)");
+    QString path = QFileDialog::getOpenFileName(this, "Выбор файла", lastDir, "Video/Subtitles (*.mkv *.mp4 *.mks)");
     if (!path.isEmpty())
     {
         settings.setValue("ui/lastBrowseDir", QFileInfo(path).absolutePath());

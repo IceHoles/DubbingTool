@@ -76,6 +76,7 @@ private:
 #endif
     void runStep();
     void cleanupTempFiles();
+    void emitFinishedOnce();
     QList<ChapterMarker> prepareChapters();
 
     QVariantMap m_params;
@@ -85,6 +86,7 @@ private:
 
     RenderState m_currentState = RenderState::Init;
     bool m_cancelled = false;
+    bool m_finishedEmitted = false;
     QPointer<RenderHelper> m_activeRenderHelper;
     qint64 m_sourceDurationS = 0;
     QString m_tempExtractedSubsPath;

@@ -62,7 +62,7 @@ void ProcessManager::startProcess(const QString& program, const QStringList& arg
                 {
                     return;
                 }
-                if (!m_destroying)
+                if (!m_destroying && !m_wasKilled)
                 {
                     emit processError("Не удалось запустить процесс: " + p->errorString());
                 }
@@ -98,8 +98,8 @@ void ProcessManager::startProcess(const QString& program, const QStringList& arg
                 }
             });
 
-    newProcess->start(program, arguments);
     m_workingDir.clear();
+    newProcess->start(program, arguments);
 }
 
 bool ProcessManager::executeAndWait(const QString& program, const QStringList& arguments, QByteArray& output,
@@ -162,10 +162,9 @@ void ProcessManager::killProcess()
 
 void ProcessManager::killActiveProcesses()
 {
+    m_wasKilled = true;
     if (m_activeProcesses.isEmpty())
         return;
-
-    m_wasKilled = true;
 
     if (!m_destroying)
     {
