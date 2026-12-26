@@ -305,7 +305,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
 
     QAction* settingsAction = new QAction("Настройки", this);
     ui->menubar->addAction(settingsAction);
-    connect(settingsAction, &QAction::triggered, this, &MainWindow::on_actionSettings_triggered);
+    connect(settingsAction, &QAction::triggered, this, &MainWindow::openSettingsDialog);
 
     QAction* setupWizardAction = new QAction("Мастер настройки", this);
     ui->menubar->addAction(setupWizardAction);
@@ -514,6 +514,10 @@ void MainWindow::loadTemplates()
 
     for (const QFileInfo& fileInfo : fileList)
     {
+        if (fileInfo.fileName().startsWith(QLatin1Char('.')))
+        {
+            continue;
+        }
         QFile file(fileInfo.absoluteFilePath());
         if (!file.open(QIODevice::ReadOnly))
         {
@@ -541,18 +545,23 @@ void MainWindow::loadTemplates()
 
 void MainWindow::saveTemplate(const ReleaseTemplate& t)
 {
+    static const QString kForbidden = QStringLiteral(":\"<>|?*/\\");
     if (t.templateName.isEmpty())
     {
         logMessage("Ошибка: имя шаблона не может быть пустым.", LogCategory::APP, LogLevel::Error);
         return;
     }
+    for (const QChar& ch : t.templateName)
+    {
+        if (kForbidden.contains(ch))
+        {
+            logMessage(QStringLiteral("Ошибка: имя шаблона содержит недопустимый символ '%1'.").arg(ch),
+                       LogCategory::APP, LogLevel::Error);
+            return;
+        }
+    }
 
     QString nameToSelect = t.templateName;
-
-    if (!m_editingTemplateFileName.isEmpty() && m_editingTemplateFileName != t.templateName)
-    {
-        QFile::remove(templatesStorageDir().filePath(m_editingTemplateFileName + ".json"));
-    }
 
     QDir templatesDir = templatesStorageDir();
     QFile file(templatesDir.filePath(t.templateName + ".json"));
@@ -565,8 +574,19 @@ void MainWindow::saveTemplate(const ReleaseTemplate& t)
     QJsonObject jsonObj;
     t.write(jsonObj);
 
-    file.write(QJsonDocument(jsonObj).toJson(QJsonDocument::Indented));
+    const QByteArray payload = QJsonDocument(jsonObj).toJson(QJsonDocument::Indented);
+    const bool writeOk = (file.write(payload) == payload.size());
     file.close();
+    if (!writeOk)
+    {
+        logMessage("Ошибка: не удалось записать файл шаблона " + t.templateName, LogCategory::APP, LogLevel::Error);
+        return;
+    }
+
+    if (!m_editingTemplateFileName.isEmpty() && m_editingTemplateFileName != t.templateName)
+    {
+        QFile::remove(templatesDir.filePath(m_editingTemplateFileName + ".json"));
+    }
 
     logMessage("Шаблон '" + t.templateName + "' успешно сохранен.", LogCategory::APP);
     loadTemplates();
@@ -631,6 +651,7 @@ void MainWindow::on_createTemplateButton_clicked()
         const QString savedTemplatePath = templatesStorageDir().filePath(newTemplate.templateName + ".json");
         if (QFile::exists(savedTemplatePath))
         {
+            editor.disableDraftAutosave();
             QFile::remove(draftPath);
         }
         else
@@ -658,6 +679,7 @@ void MainWindow::on_editTemplateButton_clicked()
         ReleaseTemplate updatedTemplate = editor.getTemplate();
         saveTemplate(updatedTemplate);
     }
+    m_editingTemplateFileName.clear();
 }
 
 void MainWindow::on_deleteTemplateButton_clicked()
@@ -895,7 +917,7 @@ void MainWindow::onWorkflowAborted()
     logMessage("============ ПРОЦЕСС ПРЕРВАН С ОШИБКОЙ ============", LogCategory::APP);
 }
 
-void MainWindow::on_actionSettings_triggered()
+void MainWindow::openSettingsDialog()
 {
     SettingsDialog dialog(this);
     if (dialog.exec() == QDialog::Accepted)

@@ -108,6 +108,10 @@ QPair<QString, QList<FinalTag>> parseText(const QString& text, const QList<QPair
     qsizetype lastPos = 0;
     for (const auto& match : topLevelMatches)
     {
+        if (match.start < lastPos)
+        {
+            continue; // Skip partially overlapping match
+        }
         cleanText.append(text.mid(lastPos, match.start - lastPos));
 
         QPair<QString, QList<FinalTag>> subResult;
@@ -150,10 +154,6 @@ QPair<QString, QList<FinalTag>> parseText(const QString& text, const QList<QPair
             tags.append(
                 {parentTagStartPos + lastTaggedPosInSub, subResult.first.length() - lastTaggedPosInSub, match.tag});
         }
-        if (subResult.second.isEmpty() && !subResult.first.isEmpty())
-        {
-            tags.append({parentTagStartPos, subResult.first.length(), match.tag});
-        }
 
         lastPos = match.start + match.length;
     }
@@ -180,9 +180,19 @@ QVector<TagRecord> parseTelegramTagsBinary(const QByteArray& tagsData)
         quint32 len = 0;
         quint32 size = 0;
         stream >> pos >> len >> size;
+        if (stream.status() != QDataStream::Ok)
+        {
+            break;
+        }
+        const qint64 remaining =
+            stream.device() ? (stream.device()->size() - stream.device()->pos()) : static_cast<qint64>(0);
+        if (static_cast<qint64>(size) > remaining)
+        {
+            break;
+        }
 
-        QByteArray tagBytes(size, 0);
-        if (stream.readRawData(tagBytes.data(), size) != (int)size)
+        QByteArray tagBytes(static_cast<qsizetype>(size), 0);
+        if (stream.readRawData(tagBytes.data(), static_cast<int>(size)) != static_cast<int>(size))
             break;
 
         // ИСПРАВЛЕНИЕ: Читаем UTF-16 Big Endian вручную

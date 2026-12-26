@@ -63,6 +63,11 @@ void SettingsDialog::loadSettings()
 
 void SettingsDialog::accept()
 {
+    if (!applyCurrentPresetEdits(false))
+    {
+        return;
+    }
+
     AppSettings& settings = AppSettings::instance();
 
     settings.setQbittorrentHost(ui->hostEdit->text());
@@ -191,30 +196,39 @@ void SettingsDialog::on_renderPresetsList_currentRowChanged(int currentRow)
     ui->targetBitrateSpinBox->setValue(preset.targetBitrateKbps);
 }
 
-void SettingsDialog::on_saveRenderPresetButton_clicked()
+bool SettingsDialog::applyCurrentPresetEdits(bool showWarning)
 {
-    int currentRow = ui->renderPresetsList->currentRow();
-    if (currentRow < 0)
+    const int currentRow = ui->renderPresetsList->currentRow();
+    if (currentRow < 0 || currentRow >= m_renderPresets.size())
     {
-        return;
+        return true;
     }
 
-    QString name = ui->renderPresetNameEdit->text().trimmed();
+    const QString name = ui->renderPresetNameEdit->text().trimmed();
     if (name.isEmpty())
     {
-        QMessageBox::warning(this, "Ошибка", "Имя пресета не может быть пустым.");
-        return;
+        if (showWarning)
+        {
+            QMessageBox::warning(this, "Ошибка", "Имя пресета не может быть пустым.");
+            return false;
+        }
+        return true;
     }
 
     m_renderPresets[currentRow].name = name;
     m_renderPresets[currentRow].commandPass1 = ui->renderPresetCommandEdit_Pass1->toPlainText();
     m_renderPresets[currentRow].commandPass2 = ui->renderPresetCommandEdit_Pass2->toPlainText();
     m_renderPresets[currentRow].targetBitrateKbps = ui->targetBitrateSpinBox->value();
-    ui->renderPresetsList->item(currentRow)->setText(name);
+    if (QListWidgetItem* item = ui->renderPresetsList->item(currentRow))
+    {
+        item->setText(name);
+    }
+    return true;
+}
 
-    AppSettings& settings = AppSettings::instance();
-    settings.setRenderPresets(m_renderPresets);
-    settings.save();
+void SettingsDialog::on_saveRenderPresetButton_clicked()
+{
+    applyCurrentPresetEdits(true);
 }
 
 void SettingsDialog::on_newRenderPresetButton_clicked()
@@ -229,9 +243,6 @@ void SettingsDialog::on_newRenderPresetButton_clicked()
     ui->renderPresetsList->addItem(newPreset.name);
     ui->renderPresetsList->setCurrentRow(ui->renderPresetsList->count() - 1);
 
-    AppSettings::instance().setRenderPresets(m_renderPresets);
-    AppSettings::instance().save();
-
     ui->renderPresetNameEdit->selectAll();
     ui->renderPresetNameEdit->setFocus();
 }
@@ -239,7 +250,7 @@ void SettingsDialog::on_newRenderPresetButton_clicked()
 void SettingsDialog::on_deleteRenderPresetButton_clicked()
 {
     int currentRow = ui->renderPresetsList->currentRow();
-    if (currentRow < 0)
+    if (currentRow < 0 || currentRow >= m_renderPresets.size())
     {
         return;
     }
@@ -251,9 +262,6 @@ void SettingsDialog::on_deleteRenderPresetButton_clicked()
     {
         m_renderPresets.removeAt(currentRow);
         delete ui->renderPresetsList->takeItem(currentRow);
-
-        AppSettings::instance().setRenderPresets(m_renderPresets);
-        AppSettings::instance().save();
     }
 }
 
@@ -286,9 +294,6 @@ void SettingsDialog::on_resetRenderPresetsButton_clicked()
             m_renderPresets.append(defPreset);
         }
     }
-
-    AppSettings::instance().setRenderPresets(m_renderPresets);
-    AppSettings::instance().save();
 
     ui->renderPresetsList->clear();
     for (const auto& preset : m_renderPresets)

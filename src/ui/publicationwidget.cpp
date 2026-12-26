@@ -141,6 +141,7 @@ void PublicationWidget::clearData()
 {
     m_template = ReleaseTemplate();
     m_episodeData = EpisodeData();
+    m_currentPosts.clear();
     ui->tgMkvPostEdit->clear();
     ui->tgMp4PostEdit->clear();
     ui->vkPostEdit->clear();

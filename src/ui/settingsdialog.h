@@ -35,7 +35,7 @@ private slots:
 
 private:
     void loadSettings();
-    void saveSettings();
+    bool applyCurrentPresetEdits(bool showWarning);
 
     Ui::SettingsDialog* ui;
     QList<RenderPreset> m_renderPresets;

@@ -145,6 +145,9 @@ private slots:
     void markdown_roundTrip_mixedBoldAndLink();
     void formatAndCopyToClipboard_setsClipboardToTdMime();
     void applyTokensToSegment_emptySegment_hook();
+    void createTdMimeData_noDuplicateTagsForSimpleBold();
+    void parseOverlappingMarkers_doesNotDuplicateText();
+    void malformedHugeTagSize_doesNotCrash();
 };
 
 void TelegramFormatterTest::nullMime_returnsEmpty()
@@ -544,6 +547,40 @@ void TelegramFormatterTest::formatAndCopyToClipboard_setsClipboardToTdMime()
 void TelegramFormatterTest::applyTokensToSegment_emptySegment_hook()
 {
     telegramFormatter_test_hook_applyTokensEmpty();
+}
+
+void TelegramFormatterTest::createTdMimeData_noDuplicateTagsForSimpleBold()
+{
+    std::unique_ptr<QMimeData> mime(TelegramFormatter::createTdMimeDataFromMarkdown(QStringLiteral("**hello**")));
+    QVERIFY(mime != nullptr);
+    const QByteArray blob = mime->data(QStringLiteral("application/x-td-field-tags"));
+    QVERIFY(!blob.isEmpty());
+    QDataStream stream(blob);
+    stream.setByteOrder(QDataStream::BigEndian);
+    quint32 count = 0;
+    stream >> count;
+    QCOMPARE(count, 1u);
+}
+
+void TelegramFormatterTest::parseOverlappingMarkers_doesNotDuplicateText()
+{
+    std::unique_ptr<QMimeData> mime(
+        TelegramFormatter::createTdMimeDataFromMarkdown(QStringLiteral(">foo **bar< baz**")));
+    QVERIFY(mime != nullptr);
+    const QString text = QString::fromUtf8(mime->data(QStringLiteral("application/x-td-field-text")));
+    QVERIFY(text.count(QStringLiteral("baz")) <= 1);
+}
+
+void TelegramFormatterTest::malformedHugeTagSize_doesNotCrash()
+{
+    QByteArray blob;
+    QDataStream out(&blob, QIODevice::WriteOnly);
+    out.setByteOrder(QDataStream::BigEndian);
+    out << quint32(1) << quint32(0) << quint32(1) << quint32(0x7FFFFFFF);
+
+    std::unique_ptr<QMimeData> mime = makeTdMime(QByteArrayLiteral("abc"), blob);
+    const QString res = TelegramFormatter::fromTelegramClipboardToPseudoMarkdown(mime.get());
+    QCOMPARE(res, QStringLiteral("abc"));
 }
 
 int main(int argc, char* argv[])

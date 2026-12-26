@@ -69,7 +69,6 @@ ChapterTimingsDialog::ChapterTimingsDialog(const QList<ChapterTimingSeconds>& ti
     }
 
     m_rowsLayout->addStretch();
-    contentWidget->setLayout(m_rowsLayout);
     scrollArea->setWidget(contentWidget);
     rootLayout->addWidget(scrollArea);
 

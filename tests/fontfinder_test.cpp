@@ -245,9 +245,8 @@ void FontFinderTest::testParseInlineFontTags_emptyFnResetsToBase()
 
     QSet<AssStyleInfo> result = FontFinder::parseInlineFontTags(text, baseStyle);
 
-    QVERIFY2(!containsFont(result, "DefaultFont") || containsFont(result, "CustomFont"),
-             "Should have CustomFont");
-    // Empty \fn resets to base, so DefaultFont may appear after the reset
+    QVERIFY2(containsFont(result, "CustomFont"), "Should have CustomFont");
+    QVERIFY2(containsFont(result, "DefaultFont"), "Empty \\fn should reset to DefaultFont");
 }
 
 /**

@@ -6,6 +6,7 @@
 #include <QtTest/QtTest>
 #include <QCoreApplication>
 
+#include <QJsonObject>
 #include "postgenerator.h"
 
 class PostGeneratorTest : public QObject
@@ -52,6 +53,9 @@ private slots:
     void vk_buildFromParse_includesPosterAuthorAsPlainText();
     void vk_buildFromParse_posterEmpty_stillHasBlockBeforeRelease();
     void tg_parseFromClipboardPath_preservesInlineBackticksInParsedTemplate();
+    void generate_escapesHtmlAndBracketLinks();
+    void parsePost_preservesUnderscoresAndDistinctSoundEngineers();
+    void releaseTemplate_roundTripPreservesSignStyles();
 };
 
 namespace
@@ -579,6 +583,62 @@ void PostGeneratorTest::tg_parseFromClipboardPath_preservesInlineBackticksInPars
     const PostParseResult r = PostGenerator::parsePostToFields(post, QStringLiteral("telegram"));
     QVERIFY(r.success);
     QVERIFY(r.fields.value(QStringLiteral("%PARSED_TEMPLATE_TEXT%")).contains(QStringLiteral("`Dublyazhnaya`")));
+}
+
+void PostGeneratorTest::generate_escapesHtmlAndBracketLinks()
+{
+    ReleaseTemplate t;
+    t.seriesTitle = QStringLiteral("<Title>&\"x\"");
+    t.totalEpisodes = 12;
+    t.postTemplates.insert(QStringLiteral("tg_mp4"),
+                           QStringLiteral("[DUB] %SERIES_TITLE% [Anime365](https://example.com/ep1)"));
+
+    EpisodeData ep;
+    ep.episodeNumber = QStringLiteral("1");
+
+    PostGenerator generator;
+    const auto posts = generator.generate(t, ep);
+    QVERIFY(posts.contains(QStringLiteral("tg_mp4")));
+    const QString html = posts.value(QStringLiteral("tg_mp4")).html;
+    QVERIFY(html.contains(QStringLiteral("&lt;Title&gt;&amp;")));
+    QVERIFY(html.contains(QStringLiteral("<a href=\"https://example.com/ep1\">Anime365</a>")));
+    QVERIFY(html.contains(QStringLiteral("[DUB]")));
+}
+
+void PostGeneratorTest::parsePost_preservesUnderscoresAndDistinctSoundEngineers()
+{
+    const QString post = QStringLiteral(
+        "Серия: 1/12\n\n"
+        "«Тест»\n\n"
+        "Описание: https://example.com/my_anime @dub_user #my_tag\n\n"
+        "Звукорежиссёр эпизода:\n"
+        "Иванов\n\n"
+        "Сборка релиза:\n"
+        "Петров\n\n");
+    const PostParseResult r = PostGenerator::parsePostToFields(post, QStringLiteral("telegram"));
+    QVERIFY(r.success);
+    QCOMPARE(r.fields.value(QStringLiteral("%EPISODE_ENGINEER%")), QStringLiteral("Иванов"));
+    QCOMPARE(r.fields.value(QStringLiteral("%RELEASE_BUILDER%")), QStringLiteral("Петров"));
+    QVERIFY(!r.fields.contains(QStringLiteral("%SOUND_ENGINEER%")));
+    const QString tpl = r.fields.value(QStringLiteral("%PARSED_TEMPLATE_TEXT%"));
+    QVERIFY(tpl.contains(QStringLiteral("%EPISODE_ENGINEER%")));
+    QVERIFY(tpl.contains(QStringLiteral("my_anime")));
+    QVERIFY(tpl.contains(QStringLiteral("@dub_user")));
+    QVERIFY(tpl.contains(QStringLiteral("#my_tag")));
+    QVERIFY(!tpl.contains(QStringLiteral("%_ENGINEER%")));
+}
+
+void PostGeneratorTest::releaseTemplate_roundTripPreservesSignStyles()
+{
+    ReleaseTemplate original;
+    original.templateName = QStringLiteral("RoundTrip");
+    original.signStyles = {QStringLiteral("Sign1"), QStringLiteral("Надпись")};
+    QJsonObject json;
+    original.write(json);
+
+    ReleaseTemplate loaded;
+    loaded.read(json);
+    QCOMPARE(loaded.signStyles, original.signStyles);
 }
 
 QTEST_MAIN(PostGeneratorTest)

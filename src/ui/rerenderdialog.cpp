@@ -2,7 +2,7 @@
 
 #include "ui_rerenderdialog.h"
 
-#include "QPushButton"
+#include <QPushButton>
 
 RerenderDialog::RerenderDialog(const RenderPreset& preset, double actualBitrate, QWidget* parent)
     : QDialog(parent), ui(new Ui::RerenderDialog)
@@ -17,7 +17,7 @@ RerenderDialog::RerenderDialog(const RenderPreset& preset, double actualBitrate,
 
     if (!preset.isTwoPass())
     {
-        ui->command2Edit->setVisible(false);
+        ui->groupBox_2->setVisible(false);
     }
 
     ui->buttonBox->button(QDialogButtonBox::Ok)->setText("Перерендерить");

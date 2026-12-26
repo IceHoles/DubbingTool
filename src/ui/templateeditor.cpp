@@ -447,7 +447,11 @@ void TemplateEditor::setTemplate(const ReleaseTemplate& t)
 ReleaseTemplate TemplateEditor::getTemplate()
 {
     syncBuiltinPostTemplatesMapFromLegacyEditors();
-    saveCurrentPostTemplateEdits();
+    const QString selectedKey = selectedPostTemplateKey();
+    if (!selectedKey.isEmpty() && legacyEditorForPostKey(selectedKey) == nullptr)
+    {
+        saveCurrentPostTemplateEdits(selectedKey);
+    }
     ReleaseTemplate t;
 
     // Вкладка "Основные"
@@ -499,8 +503,10 @@ ReleaseTemplate TemplateEditor::getTemplate()
     t.substitutions.clear();
     for (int row = 0; row < ui->substitutionsTableWidget->rowCount(); ++row)
     {
-        QString findText = ui->substitutionsTableWidget->item(row, 0)->text();
-        QString replaceText = ui->substitutionsTableWidget->item(row, 1)->text();
+        const QTableWidgetItem* findItem = ui->substitutionsTableWidget->item(row, 0);
+        const QTableWidgetItem* replaceItem = ui->substitutionsTableWidget->item(row, 1);
+        const QString findText = findItem ? findItem->text() : QString();
+        const QString replaceText = replaceItem ? replaceItem->text() : QString();
         if (!findText.isEmpty())
         {
             t.substitutions.insert(findText, replaceText);
@@ -1947,9 +1953,16 @@ void TemplateEditor::saveDraftNow()
     m_lastDraftPayload = payload;
 }
 
+void TemplateEditor::disableDraftAutosave()
+{
+    m_draftAutosaveTimer.stop();
+    m_draftFilePath.clear();
+    m_lastDraftPayload.clear();
+}
+
 bool TemplateEditor::containsForbiddenChars(const QString& text)
 {
-    static const QString kForbidden = ":\"<>|?*";
+    static const QString kForbidden = ":\"<>|?*/\\";
     for (const QChar& ch : text)
     {
         if (kForbidden.contains(ch))
@@ -1962,7 +1975,7 @@ bool TemplateEditor::containsForbiddenChars(const QString& text)
 
 QString TemplateEditor::forbiddenCharsFound(const QString& text)
 {
-    static const QString kForbidden = ":\"<>|?*";
+    static const QString kForbidden = ":\"<>|?*/\\";
     QStringList found;
     for (const QChar& ch : text)
     {

@@ -33,6 +33,8 @@ private slots:
     void testTvoeAssemblyWithWavAndAssStrippingSigns();
     void testTvoeAssemblyWithFlacDecodesToPcmFirst();
     void testTvoeAssemblyRejectsLossyAudio();
+    void testEmptyRussianAudioSkipsConversion();
+    void testAssToSrtNestedTagsAndChronologicalSort();
 };
 
 void ManualAssemblerTest::initTestCase()
@@ -194,12 +196,15 @@ void ManualAssemblerTest::testAudioConversionUses320k()
 
     FakeProcessRunner fakeRunner;
     ManualAssembler assembler(params, nullptr, &fakeRunner);
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
 
     assembler.start();
 
-    QTRY_VERIFY_WITH_TIMEOUT(!fakeRunner.startInvocations().isEmpty(), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QCOMPARE(spyFinished.takeFirst().at(0).toBool(), true);
 
     const auto starts = fakeRunner.startInvocations();
+    QVERIFY(!starts.isEmpty());
     const auto& firstCall = starts.first(); // ffmpeg audio conversion pass
     const QStringList args = firstCall.arguments;
 
@@ -728,6 +733,70 @@ void ManualAssemblerTest::testTvoeAssemblyRejectsLossyAudio()
         }
     }
     QVERIFY(foundError);
+}
+
+void ManualAssemblerTest::testEmptyRussianAudioSkipsConversion()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    QVariantMap params;
+    params[QStringLiteral("videoPath")] = tempDir.filePath(QStringLiteral("video.mkv"));
+    params[QStringLiteral("russianAudioPath")] = QString();
+    params[QStringLiteral("outputName")] = QStringLiteral("result.mkv");
+    params[QStringLiteral("workDir")] = tempDir.path();
+    params[QStringLiteral("normalizeAudio")] = false;
+    params[QStringLiteral("convertAudio")] = true;
+    params[QStringLiteral("convertAudioFormat")] = QStringLiteral("auto");
+
+    FakeProcessRunner fakeRunner;
+    ManualAssembler assembler(params, nullptr, &fakeRunner);
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+    assembler.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QCOMPARE(spyFinished.takeFirst().at(0).toBool(), true);
+
+    const auto starts = fakeRunner.startInvocations();
+    QCOMPARE(starts.size(), 1);
+    QVERIFY(starts.first().program.contains(QLatin1String("mkvmerge"), Qt::CaseInsensitive));
+}
+
+void ManualAssemblerTest::testAssToSrtNestedTagsAndChronologicalSort()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString assPath = tempDir.filePath(QStringLiteral("order_test.ass"));
+    const QString srtPath = tempDir.filePath(QStringLiteral("order_test.srt"));
+    QFile f(assPath);
+    QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+    f.write("[Script Info]\n"
+            "ScriptType: v4.00+\n\n"
+            "[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, "
+            "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
+            "MarginL, MarginR, MarginV, Encoding\n\n"
+            "Style: BIStyle,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,-1,0,0,100,100,0,0,1,2,0,2,10,10,"
+            "10,1\n\n"
+            "[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:05.00,0:00:07.00,BIStyle,,0,0,0,,Second\n"
+            "Dialogue: 0,0:00:02.00,0:00:04.00,BIStyle,Надпись,0,0,0,,SkipSign\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.00,BIStyle,,0,0,0,,First\n");
+    f.close();
+
+    AssProcessor processor;
+    QVERIFY(processor.convertToSrt(assPath, srtPath, {}, true));
+
+    QFile outFile(srtPath);
+    QVERIFY(outFile.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString content = QString::fromUtf8(outFile.readAll());
+    QVERIFY(content.contains(QStringLiteral("<b><i>First</i></b>")));
+    QVERIFY(content.contains(QStringLiteral("<b><i>Second</i></b>")));
+    QVERIFY(!content.contains(QStringLiteral("</b></i>")));
+    QVERIFY(!content.contains(QStringLiteral("SkipSign")));
+    QVERIFY(content.indexOf(QStringLiteral("First")) < content.indexOf(QStringLiteral("Second")));
 }
 
 QTEST_MAIN(ManualAssemblerTest)

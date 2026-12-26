@@ -32,6 +32,7 @@ public:
     void setTemplate(const ReleaseTemplate& t);
     ReleaseTemplate getTemplate();
     void enableDraftAutosave(const QString& draftFilePath);
+    void disableDraftAutosave();
     void saveDraftNow();
 
 private slots:

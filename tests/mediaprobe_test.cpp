@@ -15,6 +15,7 @@ private slots:
     void testParseDuration();
     void testParseZeroAudioTracks();
     void testParseCorruptedAndEmptyJson();
+    void testParseUnrecognizedOrErrorsFails();
 };
 
 void MediaProbeTest::testParseVideoNotTrack0()
@@ -192,6 +193,17 @@ void MediaProbeTest::testParseCorruptedAndEmptyJson()
 
     MediaProbeResult resArray = MediaProbe::parseMkvMergeJson(QByteArrayLiteral("[1, 2, 3]"));
     QVERIFY(!resArray.ok);
+}
+
+void MediaProbeTest::testParseUnrecognizedOrErrorsFails()
+{
+    const MediaProbeResult resUnrec =
+        MediaProbe::parseMkvMergeJson(QByteArrayLiteral(R"({"container":{"recognized":false}})"));
+    QVERIFY(!resUnrec.ok);
+
+    const MediaProbeResult resErr =
+        MediaProbe::parseMkvMergeJson(QByteArrayLiteral(R"({"errors":["bad file"]})"));
+    QVERIFY(!resErr.ok);
 }
 
 QTEST_MAIN(MediaProbeTest)

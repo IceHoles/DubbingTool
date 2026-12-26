@@ -39,6 +39,7 @@ void MissingFilesDialog::setAudioPathVisible(bool visible)
 
 void MissingFilesDialog::setMissingFonts(const QStringList& fontNames)
 {
+    m_resolvedFonts.clear();
     if (fontNames.isEmpty())
     {
         ui->fontsGroupBox->setVisible(false);
@@ -50,6 +51,7 @@ void MissingFilesDialog::setMissingFonts(const QStringList& fontNames)
     for (const QString& name : fontNames)
     {
         auto* item = new QListWidgetItem(name);
+        item->setData(Qt::UserRole, name);
         item->setForeground(Qt::red);
         ui->fontsListWidget->addItem(item);
     }
@@ -117,7 +119,12 @@ void MissingFilesDialog::on_browseAudioButton_clicked()
 
 void MissingFilesDialog::on_fontsListWidget_itemDoubleClicked(QListWidgetItem* item)
 {
-    QString fontName = item->text();
+    if (!item)
+    {
+        return;
+    }
+    const QString storedName = item->data(Qt::UserRole).toString();
+    const QString fontName = storedName.isEmpty() ? item->text() : storedName;
     QString path = QFileDialog::getOpenFileName(this, "Выберите файл для шрифта '" + fontName + "'", "",
                                                 "Файлы шрифтов (*.ttf *.otf *.ttc);;Все файлы (*)");
     if (!path.isEmpty())

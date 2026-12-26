@@ -30,6 +30,8 @@ private slots:
     void testParsePresetEmptyTemplateReturnsFalse();
     void testParsePresetWithExternalWavAudio();
     void testCreatesMissingOutputDirAndUsesCompleteBaseName();
+    void testExternalHardsubWithApostropheAndHashInPath();
+    void testForcedAacOverridesSeparatedBitrate();
 };
 
 void ManualRendererTest::initTestCase()
@@ -329,6 +331,74 @@ void ManualRendererTest::testCreatesMissingOutputDirAndUsesCompleteBaseName()
         }
     }
     QVERIFY(foundSuccessLog);
+}
+
+void ManualRendererTest::testExternalHardsubWithApostropheAndHashInPath()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString inputPath = tempDir.filePath(QStringLiteral("input.mkv"));
+    QFile fIn(inputPath);
+    QVERIFY(fIn.open(QIODevice::WriteOnly));
+    fIn.write("dummy video data");
+    fIn.close();
+
+    const QString subsPath = tempDir.filePath(QStringLiteral("JoJo's [DUB].ass"));
+    QFile fSub(subsPath);
+    QVERIFY(fSub.open(QIODevice::WriteOnly));
+    fSub.write("[Script Info]\n");
+    fSub.close();
+
+    const QString hashDir = tempDir.filePath(QStringLiteral("Episode #01"));
+    const QString outputPath = QDir(hashDir).filePath(QStringLiteral("Ep #01.mp4"));
+
+    QVariantMap params;
+    params[QStringLiteral("inputMkv")] = inputPath;
+    params[QStringLiteral("outputMp4")] = outputPath;
+    params[QStringLiteral("renderPresetName")] = QStringLiteral("NVIDIA (hevc_nvenc, 1-проход)");
+    params[QStringLiteral("useHardsub")] = true;
+    params[QStringLiteral("hardsubMode")] = QStringLiteral("external");
+    params[QStringLiteral("externalSubsPath")] = subsPath;
+    params[QStringLiteral("reencodeAudioAac")] = true;
+
+    FakeProcessRunner fake;
+    ManualRenderer renderer(params, nullptr, &fake);
+
+    QSignalSpy spyFinished(&renderer, &ManualRenderer::finished);
+    renderer.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+
+    const auto starts = fake.startInvocations();
+    QVERIFY(starts.size() >= 3);
+    const QString videoArgsJoined = starts[0].arguments.join(QLatin1Char(' '));
+    QVERIFY(videoArgsJoined.contains(QStringLiteral("filename='dt_temp_ext_subs.ass'")));
+    QVERIFY(!videoArgsJoined.contains(QStringLiteral("JoJo's")));
+
+    const QString mp4boxArgsJoined = starts[2].arguments.join(QLatin1Char(' '));
+    QVERIFY(mp4boxArgsJoined.contains(QStringLiteral("Ep _01_temp_video.mp4#video")));
+    QVERIFY(mp4boxArgsJoined.contains(QStringLiteral("Ep _01_temp_audio.m4a#audio")));
+}
+
+void ManualRendererTest::testForcedAacOverridesSeparatedBitrate()
+{
+    QVariantMap params;
+    params[QStringLiteral("useHardsub")] = false;
+    params[QStringLiteral("reencodeAudioAac")] = true;
+    params[QStringLiteral("inputMkv")] = QStringLiteral("sample.mkv");
+    params[QStringLiteral("outputMp4")] = QStringLiteral("sample.mp4");
+
+    ManualRenderer renderer(params, nullptr);
+    QStringList outVideoArgs;
+    QStringList outAudioArgs;
+
+    const QString presetTemplate =
+        QStringLiteral("ffmpeg -y -i %INPUT% -c:v libx265 -c:a aac -ac 6 -b:a 192k %OUTPUT%");
+    QVERIFY(renderer.parsePreset(presetTemplate, outVideoArgs, outAudioArgs));
+
+    QVERIFY(outAudioArgs.contains(QStringLiteral("320k")));
+    QVERIFY(!outAudioArgs.contains(QStringLiteral("192k")));
 }
 
 int main(int argc, char** argv)

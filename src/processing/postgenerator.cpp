@@ -10,7 +10,7 @@ constexpr qsizetype kNoMatch = static_cast<qsizetype>(-1);
 void stripLightMarkdownNoiseForCreditsParse(QString& text)
 {
     text.replace(QRegularExpression(QStringLiteral("\\*+")), QString());
-    text.replace(QRegularExpression(QStringLiteral("_+")), QString());
+    text.replace(QRegularExpression(QStringLiteral("__+")), QString());
     // Do not strip backticks: they are inline monospace in the post body; removing them breaks
     // "Вставить пост и извлечь поля" after Telegram TD clipboard conversion.
     text.replace(QChar(0xFF1A), u':');
@@ -36,8 +36,10 @@ QString normalizeForStructureParsing(QString text)
         if (soundMainExcludeSongLine && (anchor.compare(QStringLiteral("звукорежиссёр"), Qt::CaseInsensitive) == 0 ||
                                          anchor.compare(QStringLiteral("звукорежиссер"), Qt::CaseInsensitive) == 0))
         {
-            rxBody = QStringLiteral("(?im)^[^\n]*(?<![\\p{L}])%1(?!\\s*песен(?![\\p{L}]))(?![\\p{L}])[^\n]*[:：]")
-                         .arg(escaped);
+            rxBody =
+                QStringLiteral(
+                    "(?im)^[^\n]*(?<![\\p{L}])%1(?!\\s*(?:песен|эпизода|записи)(?![\\p{L}]))(?![\\p{L}])[^\n]*[:：]")
+                    .arg(escaped);
         }
         else
         {
@@ -563,7 +565,7 @@ QMap<QString, PostVersions> PostGenerator::generate(const ReleaseTemplate& t, co
         markdownPost.replace("%LINK_ANIME365%", anime365Link);
 
         QString htmlPost = markdownPost;
-        htmlPost.replace("&", "&").replace("<", "<").replace(">", ">");
+        htmlPost.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
         htmlPost.replace(QRegularExpression("\\*\\*(.*?)\\*\\*"), "<b>\\1</b>");
         htmlPost.replace(QRegularExpression("\\*(.*?)\\*"), "<i>\\1</i>");
         htmlPost.replace(QRegularExpression("__(.*?)__"), "<u>\\1</u>");
@@ -571,7 +573,7 @@ QMap<QString, PostVersions> PostGenerator::generate(const ReleaseTemplate& t, co
         htmlPost.replace(QRegularExpression("\\|\\|(.*?)\\|\\|"),
                          "<span style='background-color: #555; color: #555;'>\\1</span>");
         htmlPost.replace(QRegularExpression("`(.*?)`"), "<code>\\1</code>");
-        htmlPost.replace(QRegularExpression("\\[(.*?)\\]\\((.*?)\\)"), "<a href=\"\\2\">\\1</a>");
+        htmlPost.replace(QRegularExpression("\\[([^\\]]+)\\]\\(([^)]+)\\)"), "<a href=\"\\2\">\\1</a>");
         htmlPost.replace("\n", "<br>");
 
         generatedPosts.insert(it.key(), {htmlPost, markdownPost});
@@ -725,13 +727,19 @@ PostParseResult PostGenerator::parsePostToFields(const QString& postTextRaw, con
 
     QString working = postText;
     int mutationCount = 0;
+    qsizetype lastReplacedStart = working.size();
     for (const TemplateSpanOp& op : spanOps)
     {
         if (op.start < 0 || op.length <= 0 || op.start + op.length > working.size())
         {
             continue;
         }
+        if (op.start + op.length > lastReplacedStart)
+        {
+            continue; // skip overlapping span
+        }
         working.replace(op.start, op.length, op.replacement);
+        lastReplacedStart = op.start;
         ++mutationCount;
     }
 

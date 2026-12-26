@@ -71,6 +71,7 @@ private:
 
     // Page 3: Render preset
     QComboBox* m_presetCombo = nullptr;
+    bool m_skippedQBittorrent = false;
 };
 
 #endif // SETUPWIZARDDIALOG_H

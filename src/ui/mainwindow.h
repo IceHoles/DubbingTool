@@ -82,7 +82,7 @@ private slots:
     void on_cancelButton_clicked();
     void on_selectMkvButton_clicked();
     void on_selectAudioButton_clicked();
-    void on_actionSettings_triggered();
+    void openSettingsDialog();
     void updateProgress(int percentage, const QString& stageName = "");
     void on_browseOverrideSubsButton_clicked();
     void on_browseOverrideSignsButton_clicked();

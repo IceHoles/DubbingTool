@@ -78,6 +78,9 @@
    <!-- Кнопка запуска -->
    <item>
     <widget class="QPushButton" name="extractButton">
+     <property name="enabled">
+      <bool>false</bool>
+     </property>
      <property name="toolTip">
       <string>Извлечь отмеченные дорожки из выбранного контейнера в рабочую папку (видео, аудио, субтитры, шрифты по галочкам).</string>
      </property>

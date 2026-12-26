@@ -426,22 +426,9 @@ void SetupWizardDialog::slotBrowseTool(int32_t toolIndex)
 void SetupWizardDialog::slotNextPage()
 {
     int32_t current = m_stack->currentIndex();
-
-    // Save page 1 data before leaving
-    if (current == 0)
+    if (current == 1)
     {
-        auto& settings = AppSettings::instance();
-        if (m_tools.size() >= 6)
-        {
-            settings.setFfmpegPath(m_tools[0].pathEdit->text());
-            // ffprobe (index 1) is auto-detected from ffmpeg path
-            settings.setMkvmergePath(m_tools[2].pathEdit->text());
-            settings.setMkvextractPath(m_tools[3].pathEdit->text());
-            settings.setMp4boxPath(m_tools[4].pathEdit->text());
-            settings.setNugenAmbPath(m_tools[5].pathEdit->text());
-        }
-        settings.setProjectDirectory(m_projectDirectoryEdit->text().trimmed());
-        settings.setUserFileAction(static_cast<UserFileAction>(m_userFileActionCombo->currentIndex()));
+        m_skippedQBittorrent = false;
     }
 
     int32_t next = current + 1;
@@ -484,6 +471,7 @@ void SetupWizardDialog::slotPrevPage()
 void SetupWizardDialog::slotSkipQBittorrent()
 {
     // Jump to preset page without saving qBittorrent settings
+    m_skippedQBittorrent = true;
     m_stack->setCurrentIndex(2);
     m_backButton->setVisible(true);
     m_nextButton->setVisible(false);
@@ -509,7 +497,7 @@ void SetupWizardDialog::slotFinish()
     settings.setUserFileAction(static_cast<UserFileAction>(m_userFileActionCombo->currentIndex()));
 
     // Save qBittorrent settings (page 2) — only if user didn't skip
-    if (m_qbtHostEdit != nullptr)
+    if (!m_skippedQBittorrent && m_qbtHostEdit != nullptr)
     {
         settings.setQbittorrentHost(m_qbtHostEdit->text().trimmed());
         settings.setQbittorrentPort(m_qbtPortSpin->value());
@@ -517,8 +505,12 @@ void SetupWizardDialog::slotFinish()
         settings.setQbittorrentPassword(m_qbtPasswordEdit->text());
     }
 
-    // Save render preset (page 3) — store it as the first preset
-    // The user can change per-template, so this is just informational
+    // Save render preset (page 3)
+    if (m_presetCombo != nullptr && !m_presetCombo->currentText().trimmed().isEmpty())
+    {
+        QSettings qsettings;
+        qsettings.setValue(QStringLiteral("manualRender/lastUsedPreset"), m_presetCombo->currentText().trimmed());
+    }
 
     settings.setSetupCompleted(true);
     settings.save();
