@@ -1,5 +1,6 @@
 # Build directories
 build/
+build-tidy/
 build-test/
 build-tests/
 build-mergecheck/
@@ -67,6 +68,7 @@ occ_verbose.txt
 tf_out.txt
 
 # Exports & temporary dumps
+*.zip
 diff_changes.txt
 diff_*.txt
 sources_before_changes.txt

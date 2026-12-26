@@ -282,7 +282,7 @@ QString AssProcessor::convertAssTagsToSrt(const QString& assText)
 }
 
 bool AssProcessor::convertToSrt(const QString& inputAssPath, const QString& outputSrtPath,
-                                const QStringList& signStyles)
+                                const QStringList& signStyles, bool skipDefaultSignActor)
 {
     emit logMessage("Конвертация в SRT: " + QFileInfo(inputAssPath).fileName(), LogCategory::APP);
 
@@ -370,7 +370,14 @@ bool AssProcessor::convertToSrt(const QString& inputAssPath, const QString& outp
         QString style = parts[3].trimmed();
         QString actor = parts[4].trimmed();
         if (signStyles.contains(style, Qt::CaseInsensitive) || signStyles.contains(actor, Qt::CaseInsensitive) ||
-            actor == "НАДПИСЬ")
+            (skipDefaultSignActor && actor == QLatin1String("НАДПИСЬ")))
+        {
+            continue;
+        }
+
+        const QString rawText = parts.mid(9).join(',');
+        static const QRegularExpression drawingTagRe(QStringLiteral(R"(\{[^}]*\\p[1-9][^}]*\})"));
+        if (drawingTagRe.match(rawText).hasMatch())
         {
             continue;
         }
@@ -413,6 +420,10 @@ bool AssProcessor::convertToSrt(const QString& inputAssPath, const QString& outp
         // Собираем текст и конвертируем теги
         QString text = parts.mid(9).join(',');
         text = convertAssTagsToSrt(text);
+        if (text.trimmed().isEmpty())
+        {
+            continue;
+        }
 
         QString finalLine = text;
 

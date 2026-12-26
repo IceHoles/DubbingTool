@@ -378,6 +378,46 @@
         </layout>
        </widget>
       </item>
+      <item row="7" column="0" colspan="4">
+       <layout class="QHBoxLayout" name="tvoeOptionsLayout">
+        <item>
+         <widget class="QCheckBox" name="tvoeModeCheckBox">
+          <property name="toolTip">
+           <string>Отдельный режим сборки мастер-MKV для TVOЁ: видео + несжатый PCM (из WAV/W64 или FLAC) + SRT-субтитры, без глав, шрифтов и оригинального аудио.</string>
+          </property>
+          <property name="text">
+           <string>Режим TVOЁ (PCM + SRT, без глав)</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QCheckBox" name="tvoeStripSignsCheckBox">
+          <property name="toolTip">
+           <string>При конвертации ASS → SRT всегда открывать диалог выбора стилей и/или актёров (поле Name) для удаления надписей. Если выключено — конвертировать без окна.</string>
+          </property>
+          <property name="text">
+           <string>Удалить надписи из ASS (спросить стили/актёров)</string>
+          </property>
+          <property name="checked">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="tvoeOptionsSpacer">
+          <property name="orientation">
+           <enum>Qt::Orientation::Horizontal</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>40</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </item>
      </layout>
     </widget>
    </item>

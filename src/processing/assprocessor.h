@@ -18,7 +18,8 @@ public:
     bool copySignsFile(const QString& inputPath, const QString& outputPath);
     bool processFromTwoSources(const QString& dialoguesInputPath, const QString& signsInputPath,
                                const QString& outputPathBase, const ReleaseTemplate& t);
-    bool convertToSrt(const QString& inputAssPath, const QString& outputSrtPath, const QStringList& signStyles);
+    bool convertToSrt(const QString& inputAssPath, const QString& outputSrtPath, const QStringList& signStyles,
+                      bool skipDefaultSignActor = true);
     bool applySubstitutions(const QString& filePath, const QMap<QString, QString>& substitutions);
 
 signals:

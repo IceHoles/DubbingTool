@@ -15,6 +15,7 @@ ManualExtractionWidget::ManualExtractionWidget(QWidget* parent)
 {
     ui->setupUi(this);
     setAcceptDrops(true); // Включаем прием файлов
+    ui->inputPathEdit->setAcceptDrops(false);
 
     // Настройка колонок дерева
     ui->tracksTree->header()->setDefaultSectionSize(120);
@@ -45,6 +46,7 @@ ManualExtractionWidget::ManualExtractionWidget(QWidget* parent)
     connect(m_processManager, &ProcessManager::processFinished, this, &ManualExtractionWidget::onProcessFinished);
     connect(m_processManager, &ProcessManager::processOutput, this, &ManualExtractionWidget::onProcessStdOut);
     connect(m_processManager, &ProcessManager::processStdErr, this, &ManualExtractionWidget::onProcessStdErr);
+    connect(m_processManager, &ProcessManager::processError, this, &ManualExtractionWidget::onProcessError);
 
     m_mediaProbe = new MediaProbe(this);
     connect(m_mediaProbe, &MediaProbe::finished, this, &ManualExtractionWidget::onMediaProbeFinished);
@@ -370,7 +372,7 @@ void ManualExtractionWidget::onExtractClicked()
                     ffmpegMap = QString("0:%1").arg(id);
                 }
 
-                if (trackType == "audio")
+                if (trackType == "audio" || !isMkv)
                 {
                     if (ffmpegArgs.isEmpty())
                     {
@@ -378,13 +380,9 @@ void ManualExtractionWidget::onExtractClicked()
                     }
                     ffmpegArgs << "-map" << ffmpegMap << "-c" << "copy" << outPath;
                 }
-                else if (isMkv)
-                {
-                    mkvextractTracks << QString("%1:%2").arg(id).arg(outPath);
-                }
                 else
                 {
-                    ffmpegArgs << "-map" << ffmpegMap << "-c" << "copy" << outPath;
+                    mkvextractTracks << QString("%1:%2").arg(id).arg(outPath);
                 }
                 hasWork = true;
             }
@@ -469,13 +467,14 @@ void ManualExtractionWidget::runNextTask()
         m_isExtracting = false;
         ui->extractButton->setEnabled(!m_externalBusy && ui->tracksTree->topLevelItemCount() > 0);
         ui->chapterTimingsButton->setEnabled(!m_currentFile.isEmpty());
-        emit logMessage("Извлечение завершено успешно.", LogCategory::APP);
+        emit logMessage("Извлечение завершено успешно.", LogCategory::APP, LogLevel::Success);
         emit progressUpdated(100, "Готово");
         emit extractionFinished(true);
         return;
     }
 
     ExtractionTask task = m_taskQueue.dequeue();
+    m_lastProcessLines.clear();
     m_currentTaskIsMkvextract = task.program.contains(QLatin1String("mkvextract"), Qt::CaseInsensitive);
     emit logMessage(task.description, LogCategory::APP);
     m_processManager->startProcess(task.program, task.args);
@@ -531,6 +530,10 @@ void ManualExtractionWidget::onProcessFinished(int exitCode)
         m_isExtracting = false;
         ui->extractButton->setEnabled(!m_externalBusy && ui->tracksTree->topLevelItemCount() > 0);
         ui->chapterTimingsButton->setEnabled(!m_currentFile.isEmpty());
+        for (const QString& line : std::as_const(m_lastProcessLines))
+        {
+            emit logMessage(line, LogCategory::APP, LogLevel::Error);
+        }
         emit logMessage(QString("Ошибка извлечения (код %1).").arg(exitCode), LogCategory::APP, LogLevel::Error);
         emit progressUpdated(0, "Ошибка");
         emit extractionFinished(false);
@@ -555,8 +558,26 @@ void ManualExtractionWidget::onProcessStdOut(const QString& output)
 
     else if (!output.trimmed().isEmpty())
     {
+        const QStringList lines = output.split(QRegularExpression(QStringLiteral(R"(\r?\n)")), Qt::SkipEmptyParts);
+        for (const QString& rawLine : lines)
+        {
+            const QString trimmed = rawLine.trimmed();
+            if (!trimmed.isEmpty() && !trimmed.contains(QLatin1String("Progress:")))
+            {
+                m_lastProcessLines.append(trimmed);
+                if (m_lastProcessLines.size() > 15)
+                {
+                    m_lastProcessLines.removeFirst();
+                }
+            }
+        }
         emit logMessage(output.trimmed(), LogCategory::MKVTOOLNIX);
     }
+}
+
+void ManualExtractionWidget::onProcessError(const QString& error)
+{
+    emit logMessage(error, LogCategory::APP, LogLevel::Error);
 }
 
 void ManualExtractionWidget::onProcessStdErr(const QString& output)
@@ -586,6 +607,19 @@ void ManualExtractionWidget::onProcessStdErr(const QString& output)
 
     if (!output.trimmed().isEmpty())
     {
+        const QStringList lines = output.split(QRegularExpression(QStringLiteral(R"(\r?\n)")), Qt::SkipEmptyParts);
+        for (const QString& rawLine : lines)
+        {
+            const QString trimmed = rawLine.trimmed();
+            if (!trimmed.isEmpty() && !trimmed.contains(QLatin1String("time=")))
+            {
+                m_lastProcessLines.append(trimmed);
+                if (m_lastProcessLines.size() > 15)
+                {
+                    m_lastProcessLines.removeFirst();
+                }
+            }
+        }
         emit logMessage(output.trimmed(), LogCategory::FFMPEG);
     }
 }

@@ -29,6 +29,7 @@ private slots:
     void testFullRenderPipeline();
     void testParsePresetEmptyTemplateReturnsFalse();
     void testParsePresetWithExternalWavAudio();
+    void testCreatesMissingOutputDirAndUsesCompleteBaseName();
 };
 
 void ManualRendererTest::initTestCase()
@@ -276,6 +277,58 @@ void ManualRendererTest::testParsePresetWithExternalWavAudio()
     QCOMPARE(outAudioArgs.at(outAudioArgs.indexOf(QStringLiteral("-ac")) + 1), QStringLiteral("2"));
     QVERIFY(outAudioArgs.contains(QStringLiteral("-ar")));
     QCOMPARE(outAudioArgs.at(outAudioArgs.indexOf(QStringLiteral("-ar")) + 1), QStringLiteral("48000"));
+}
+
+void ManualRendererTest::testCreatesMissingOutputDirAndUsesCompleteBaseName()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString inputPath = tempDir.filePath(QStringLiteral("input.mkv"));
+    QFile f(inputPath);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("dummy video data");
+    f.close();
+
+    const QString nestedDir = tempDir.filePath(QStringLiteral("nested_out"));
+    const QString outputPath = QDir(nestedDir).filePath(QStringLiteral("Re.Zero.01.mp4"));
+    QVERIFY(!QDir(nestedDir).exists());
+
+    QVariantMap params;
+    params[QStringLiteral("inputMkv")] = inputPath;
+    params[QStringLiteral("outputMp4")] = outputPath;
+    params[QStringLiteral("renderPresetName")] = QStringLiteral("NVIDIA (hevc_nvenc, 1-проход)");
+    params[QStringLiteral("useHardsub")] = false;
+    params[QStringLiteral("reencodeAudioAac")] = true;
+
+    FakeProcessRunner fake;
+    ManualRenderer renderer(params, nullptr, &fake);
+
+    QSignalSpy spyLog(&renderer, &ManualRenderer::logMessage);
+    QSignalSpy spyFinished(&renderer, &ManualRenderer::finished);
+    renderer.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+
+    QVERIFY(QDir(nestedDir).exists());
+
+    const auto starts = fake.startInvocations();
+    QVERIFY(starts.size() >= 3);
+    const QString videoArgsJoined = starts[0].arguments.join(QLatin1Char(' '));
+    QVERIFY(videoArgsJoined.contains(QStringLiteral("Re.Zero.01_temp_video.mp4")));
+    QVERIFY(!videoArgsJoined.contains(QStringLiteral("Re_temp_video.mp4")));
+
+    bool foundSuccessLog = false;
+    for (const auto& entry : spyLog)
+    {
+        if (entry.size() >= 3 && entry.at(2).value<LogLevel>() == LogLevel::Success &&
+            entry.at(0).toString().contains(QStringLiteral("Re.Zero.01.mp4")))
+        {
+            foundSuccessLog = true;
+            break;
+        }
+    }
+    QVERIFY(foundSuccessLog);
 }
 
 int main(int argc, char** argv)

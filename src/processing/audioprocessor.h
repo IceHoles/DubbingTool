@@ -15,10 +15,36 @@ struct AudioProbeInfo
     double durationSec = 0.0;
     QString codecName;
     int channels = 0;
+    QString sampleFmt;
+    int bitsPerRawSample = 0;
+
+    bool isPcm() const
+    {
+        return codecName.startsWith(QLatin1String("pcm_"), Qt::CaseInsensitive);
+    }
 
     bool isPcm6Channel() const
     {
-        return codecName.startsWith(QLatin1String("pcm_"), Qt::CaseInsensitive) && channels == 6;
+        return isPcm() && channels == 6;
+    }
+
+    bool isFlac() const
+    {
+        return codecName.compare(QLatin1String("flac"), Qt::CaseInsensitive) == 0;
+    }
+
+    bool isLosslessForTvoe() const
+    {
+        return isPcm() || isFlac();
+    }
+
+    QString preferredPcmCodec() const
+    {
+        if (bitsPerRawSample >= 24 || sampleFmt.startsWith(QLatin1String("s32"), Qt::CaseInsensitive))
+        {
+            return QStringLiteral("pcm_s24le");
+        }
+        return QStringLiteral("pcm_s16le");
     }
 };
 

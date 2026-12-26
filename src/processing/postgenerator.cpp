@@ -145,7 +145,6 @@ CreditsSectionParse extractCreditsSection(const QString& postText, const QString
     if (hashtagsPos >= 0)
     {
         rawBody = rawBody.left(hashtagsPos);
-        bodyEnd = bodyStart + hashtagsPos;
     }
 
     qsizetype lead = 0;

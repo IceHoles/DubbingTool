@@ -19,6 +19,9 @@ StyleSelectorDialog::~StyleSelectorDialog()
 
 void StyleSelectorDialog::analyzeFile(const QString& filePath)
 {
+    ui->stylesListWidget->clear();
+    ui->actorsListWidget->clear();
+
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
     {
@@ -29,6 +32,7 @@ void StyleSelectorDialog::analyzeFile(const QString& filePath)
     QSet<QString> foundActors;
 
     QTextStream in(&file);
+    in.setEncoding(QStringConverter::Utf8);
     bool inEvents = false;
     while (!in.atEnd())
     {

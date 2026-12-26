@@ -31,6 +31,7 @@ private slots:
     void onReadyReadStandardError();
 
 private:
+    void killActiveProcesses();
     void emitBufferedLines(QProcess* process, const QByteArray& chunk, bool isStdErr);
     void flushProcessBuffers(QProcess* process);
 

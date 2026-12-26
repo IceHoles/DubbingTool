@@ -23,6 +23,7 @@ public:
 
     QVariantMap getParameters() const;
     QString chapterTimingSourcePath() const;
+    bool isTvoeMode() const;
 
     /// Clears the font attachment list (e.g. after a successful MKV build for the next episode).
     void clearFontsList();
@@ -51,6 +52,7 @@ private slots:
 private:
     bool browseForFile(QLineEdit* lineEdit, const QString& caption, const QString& filter);
     void updateChaptersUiVisibility();
+    void updateTvoeUiState();
     void updateAutoOutputName(const QString& videoPath);
     void probeVideoAudioTracks(const QString& videoPath, bool autoPrompt = false);
     bool promptUserForAudioTrack(const QList<MediaTrackInfo>& tracks);
@@ -60,6 +62,7 @@ private:
 
     QString m_lastAutoOutputName;
     QString m_lastProbedVideoPath;
+    QStringList m_tvoeSelectedSignStyles;
     bool m_autoPromptAudio = false;
     bool m_isProbingVideo = false;
     bool m_notifyIfNoAudio = false;

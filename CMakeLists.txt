@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(DubbingTool
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "Dubbing Automation Tool"
     LANGUAGES CXX
 )
@@ -195,6 +195,10 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     Qt6::Widgets
     Qt6::Network
     Qt6::Xml
+)
+
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    DUBBINGTOOL_VERSION_STR="${PROJECT_VERSION}"
 )
 
 # Enable warnings

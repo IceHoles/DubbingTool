@@ -119,11 +119,47 @@ void AudioProcessorTest::testProbeAudioInfoVariants()
     // 6-channel FLAC (not PCM)
     fakeRunner.setCustomExecuteResponse(
         QStringLiteral("ffprobe"), true,
-        QByteArrayLiteral(R"({"streams":[{"codec_name":"flac","channels":6}],"format":{"duration":"60.0"}})"));
+        QByteArrayLiteral(
+            R"({"streams":[{"codec_name":"flac","channels":6,"sample_fmt":"s32","bits_per_raw_sample":"24"}],"format":{"duration":"60.0"}})"));
     info = AudioProcessor::probeAudioInfo(QStringLiteral("voice_51.flac"), &fakeRunner);
     QCOMPARE(info.codecName, QStringLiteral("flac"));
     QCOMPARE(info.channels, 6);
+    QCOMPARE(info.sampleFmt, QStringLiteral("s32"));
+    QCOMPARE(info.bitsPerRawSample, 24);
+    QVERIFY(!info.isPcm());
     QVERIFY(!info.isPcm6Channel());
+    QVERIFY(info.isFlac());
+    QVERIFY(info.isLosslessForTvoe());
+    QCOMPARE(info.preferredPcmCodec(), QStringLiteral("pcm_s24le"));
+
+    // 16-bit FLAC
+    fakeRunner.setCustomExecuteResponse(
+        QStringLiteral("ffprobe"), true,
+        QByteArrayLiteral(
+            R"({"streams":[{"codec_name":"flac","channels":2,"sample_fmt":"s16","bits_per_raw_sample":16}],"format":{"duration":"60.0"}})"));
+    info = AudioProcessor::probeAudioInfo(QStringLiteral("voice_16.flac"), &fakeRunner);
+    QVERIFY(info.isFlac());
+    QVERIFY(info.isLosslessForTvoe());
+    QCOMPARE(info.bitsPerRawSample, 16);
+    QCOMPARE(info.preferredPcmCodec(), QStringLiteral("pcm_s16le"));
+
+    // Lossy AAC is not lossless for TVOЁ
+    fakeRunner.setCustomExecuteResponse(
+        QStringLiteral("ffprobe"), true,
+        QByteArrayLiteral(R"({"streams":[{"codec_name":"aac","channels":2}],"format":{"duration":"60.0"}})"));
+    info = AudioProcessor::probeAudioInfo(QStringLiteral("voice.mka"), &fakeRunner);
+    QVERIFY(!info.isLosslessForTvoe());
+
+    // PCM conversion args
+    const QStringList pcm24Args = AudioProcessor::buildConversionArgs(
+        QStringLiteral("in.flac"), QStringLiteral("out.wav"), QStringLiteral("pcm_s24le"));
+    QVERIFY(pcm24Args.contains(QStringLiteral("-c:a")));
+    QCOMPARE(pcm24Args.at(pcm24Args.indexOf(QStringLiteral("-c:a")) + 1), QStringLiteral("pcm_s24le"));
+
+    const QStringList pcm16Args = AudioProcessor::buildConversionArgs(
+        QStringLiteral("in.flac"), QStringLiteral("out.wav"), QStringLiteral("pcm_s16le"));
+    QVERIFY(pcm16Args.contains(QStringLiteral("-c:a")));
+    QCOMPARE(pcm16Args.at(pcm16Args.indexOf(QStringLiteral("-c:a")) + 1), QStringLiteral("pcm_s16le"));
 }
 
 void AudioProcessorTest::testNugenNamingAndFileHelpers()

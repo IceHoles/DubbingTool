@@ -152,7 +152,7 @@ AudioProbeInfo AudioProcessor::probeAudioInfo(const QString& audioPath, IProcess
                                      QStringLiteral("-select_streams"),
                                      QStringLiteral("a:0"),
                                      QStringLiteral("-show_entries"),
-                                     QStringLiteral("stream=codec_name,channels"),
+                                     QStringLiteral("stream=codec_name,channels,sample_fmt,bits_per_raw_sample"),
                                      QStringLiteral("-show_entries"),
                                      QStringLiteral("format=duration"),
                                      QStringLiteral("-print_format"),
@@ -172,6 +172,9 @@ AudioProbeInfo AudioProcessor::probeAudioInfo(const QString& audioPath, IProcess
             const QJsonObject stream = streams.first().toObject();
             info.codecName = stream[QStringLiteral("codec_name")].toString();
             info.channels = stream[QStringLiteral("channels")].toInt();
+            info.sampleFmt = stream[QStringLiteral("sample_fmt")].toString();
+            const QJsonValue bitsVal = stream[QStringLiteral("bits_per_raw_sample")];
+            info.bitsPerRawSample = bitsVal.isString() ? bitsVal.toString().toInt() : bitsVal.toInt();
         }
     }
     return info;
@@ -213,6 +216,31 @@ QStringList AudioProcessor::buildConversionArgs(const QString& inputAudio, const
     else if (format.compare(QStringLiteral("flac"), Qt::CaseInsensitive) == 0)
     {
         args << QStringLiteral("-c:a") << QStringLiteral("flac");
+    }
+    else if (format.compare(QStringLiteral("pcm_s24le"), Qt::CaseInsensitive) == 0)
+    {
+        args << QStringLiteral("-c:a") << QStringLiteral("pcm_s24le");
+        if (channels > 0)
+        {
+            args << QStringLiteral("-ac") << QString::number(channels);
+        }
+        if (sampleRate > 0)
+        {
+            args << QStringLiteral("-ar") << QString::number(sampleRate);
+        }
+    }
+    else if (format.compare(QStringLiteral("pcm_s16le"), Qt::CaseInsensitive) == 0 ||
+             format.compare(QStringLiteral("pcm"), Qt::CaseInsensitive) == 0)
+    {
+        args << QStringLiteral("-c:a") << QStringLiteral("pcm_s16le");
+        if (channels > 0)
+        {
+            args << QStringLiteral("-ac") << QString::number(channels);
+        }
+        if (sampleRate > 0)
+        {
+            args << QStringLiteral("-ar") << QString::number(sampleRate);
+        }
     }
 
     if (!progressLogPath.isEmpty())

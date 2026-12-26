@@ -74,7 +74,7 @@ namespace
     double subSec = 0.0;
     if (!frac.isEmpty())
     {
-        const int len = frac.length();
+        const qsizetype len = frac.length();
         const double div = (len >= 3) ? 1000.0 : 100.0;
         subSec = frac.toDouble() / div;
     }

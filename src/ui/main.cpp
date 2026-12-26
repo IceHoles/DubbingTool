@@ -10,6 +10,10 @@ int main(int argc, char* argv[])
     QApplication a(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("MyCompany"));
     QCoreApplication::setApplicationName(QStringLiteral("DubbingTool"));
+#ifndef DUBBINGTOOL_VERSION_STR
+#define DUBBINGTOOL_VERSION_STR "1.1.0"
+#endif
+    QCoreApplication::setApplicationVersion(QStringLiteral(DUBBINGTOOL_VERSION_STR));
 
     AppSettings::instance().load();
 

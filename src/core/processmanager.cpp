@@ -8,7 +8,7 @@ ProcessManager::ProcessManager(QObject* parent) : IProcessRunner{parent}
 
 ProcessManager::~ProcessManager()
 {
-    killProcess();
+    killActiveProcesses();
 }
 
 static QString formatCommand(const QString& program, const QStringList& arguments)
@@ -30,7 +30,7 @@ static QString formatCommand(const QString& program, const QStringList& argument
 
 [[nodiscard]] static QString trimTrailingAsciiSpaces(const QString& s)
 {
-    int end = s.size();
+    qsizetype end = s.size();
     while (end > 0 && s.at(end - 1).isSpace())
     {
         --end;
@@ -123,6 +123,11 @@ bool ProcessManager::executeAndWait(const QString& program, const QStringList& a
 }
 
 void ProcessManager::killProcess()
+{
+    killActiveProcesses();
+}
+
+void ProcessManager::killActiveProcesses()
 {
     if (m_activeProcesses.isEmpty())
         return;

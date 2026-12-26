@@ -133,7 +133,7 @@ ManualRenderer::ManualRenderer(const QVariantMap& params, QObject* parent, IProc
     }
     connect(m_processRunner, &IProcessRunner::processOutput, this, &ManualRenderer::onProcessText);
     connect(m_processRunner, &IProcessRunner::processStdErr, this, &ManualRenderer::onProcessText);
-    connect(m_processRunner, &IProcessRunner::processError, this, &ManualRenderer::onProcessText);
+    connect(m_processRunner, &IProcessRunner::processError, this, &ManualRenderer::onProcessError);
     connect(m_processRunner, &IProcessRunner::processFinished, this, &ManualRenderer::onProcessFinished);
 }
 
@@ -178,13 +178,21 @@ void ManualRenderer::start()
         return;
     }
 
+    m_lastProcessLines.clear();
     QFileInfo outInfo(m_finalOutputMp4);
     QString baseDir = outInfo.absolutePath();
-    QString baseName = outInfo.baseName();
+    if (!baseDir.isEmpty())
+    {
+        QDir().mkpath(baseDir);
+    }
+    QString baseName = outInfo.completeBaseName();
     m_tempVideoMp4 = QDir(baseDir).filePath(baseName + "_temp_video.mp4");
     m_tempAudioM4a = QDir(baseDir).filePath(baseName + "_temp_audio.m4a");
     m_tempChaptersTxt = QDir(baseDir).filePath(baseName + "_temp_chapters.txt");
     m_tempExtractedSubsPath.clear();
+
+    emit logMessage(QStringLiteral("Выходной файл MP4: %1").arg(QDir::toNativeSeparators(m_finalOutputMp4)),
+                    LogCategory::APP);
 
     QFile::remove(m_tempVideoMp4);
     QFile::remove(m_tempAudioM4a);
@@ -229,7 +237,7 @@ void ManualRenderer::start()
         const MediaProbeResult probeResult = MediaProbe::parseMkvMergeJson(jsonData);
         if (probeResult.ok && probeResult.durationNs > 0)
         {
-            m_sourceDurationS = static_cast<qint64>(probeResult.durationNs / 1000000000.0);
+            m_sourceDurationS = probeResult.durationNs / 1000000000LL;
         }
     }
 
@@ -297,6 +305,7 @@ void ManualRenderer::runStep()
 
     emit progressUpdated(m_currentState == RenderState::MuxMP4Box ? 95 : -1, stepName);
 
+    m_lastProcessLines.clear();
     m_processRunner->startProcess(program, args);
 }
 
@@ -505,6 +514,7 @@ void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
 {
     if (m_processRunner != nullptr && m_processRunner->wasKilled())
     {
+        cleanupTempFiles();
         emit logMessage("Ручной рендер отменен пользователем.", LogCategory::APP);
         emit finished();
         return;
@@ -512,7 +522,12 @@ void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
 
     if (exitCode != 0 || exitStatus != QProcess::NormalExit)
     {
+        for (const QString& line : std::as_const(m_lastProcessLines))
+        {
+            emit logMessage(line, LogCategory::APP, LogLevel::Error);
+        }
         emit logMessage(QString("Ошибка процесса на этапе. Код: %1").arg(exitCode), LogCategory::APP, LogLevel::Error);
+        cleanupTempFiles();
         emit finished();
         return;
     }
@@ -553,7 +568,9 @@ void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
     case RenderState::MuxMP4Box:
         cleanupTempFiles();
         emit progressUpdated(100, "Готово");
-        emit logMessage("Рендер успешно завершен.", LogCategory::APP);
+        emit logMessage(QStringLiteral("Рендер успешно завершен. Файл сохранён: %1")
+                            .arg(QDir::toNativeSeparators(m_finalOutputMp4)),
+                        LogCategory::APP, LogLevel::Success);
         emit finished();
         break;
 
@@ -562,10 +579,29 @@ void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
     }
 }
 
+void ManualRenderer::onProcessError(const QString& error)
+{
+    emit logMessage(error, LogCategory::APP, LogLevel::Error);
+}
+
 void ManualRenderer::onProcessText(const QString& output)
 {
     if (!output.trimmed().isEmpty())
     {
+        const QStringList lines = output.split(QRegularExpression(QStringLiteral(R"(\r?\n)")), Qt::SkipEmptyParts);
+        for (const QString& rawLine : lines)
+        {
+            const QString trimmed = rawLine.trimmed();
+            if (!trimmed.isEmpty() && !trimmed.contains(QLatin1String("time=")) &&
+                !trimmed.contains(QLatin1String("frame=")))
+            {
+                m_lastProcessLines.append(trimmed);
+                if (m_lastProcessLines.size() > 15)
+                {
+                    m_lastProcessLines.removeFirst();
+                }
+            }
+        }
         emit logMessage(output.trimmed(), LogCategory::FFMPEG);
     }
 

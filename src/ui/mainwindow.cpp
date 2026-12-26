@@ -75,7 +75,7 @@ static QString logLevelToString(LogLevel level)
 
 [[nodiscard]] static QString trimTrailingAsciiSpaces(const QString& s)
 {
-    int end = s.size();
+    qsizetype end = s.size();
     while (end > 0 && s.at(end - 1).isSpace())
     {
         --end;
@@ -212,6 +212,10 @@ static bool loadTemplateFromJsonFile(const QString& filePath, ReleaseTemplate& o
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWindow), m_currentWorker(nullptr)
 {
     ui->setupUi(this);
+    if (!QCoreApplication::applicationVersion().isEmpty())
+    {
+        setWindowTitle(QStringLiteral("DubbingTool v%1").arg(QCoreApplication::applicationVersion()));
+    }
     new LogLevelHighlighter(ui->logOutput->document());
     setWindowIcon(QIcon(":/icon.png"));
     qRegisterMetaType<ChapterMarker>("ChapterMarker");
@@ -981,18 +985,21 @@ void MainWindow::startManualAssembly()
     switchToCancelMode();
     setUiEnabled(false);
 
+    const QVariantMap params = m_manualAssemblyWidget->getParameters();
+    const bool isTvoeMode = params.value(QStringLiteral("tvoeMode"), false).toBool();
+
     QThread* thread = new QThread(this);
-    ManualAssembler* worker = new ManualAssembler(m_manualAssemblyWidget->getParameters(), nullptr);
+    ManualAssembler* worker = new ManualAssembler(params, nullptr);
 
     m_currentWorker = worker;
     worker->moveToThread(thread);
 
     connect(thread, &QThread::started, worker, &ManualAssembler::start);
     connect(worker, &ManualAssembler::finished, this,
-            [this](bool success)
+            [this, isTvoeMode](bool success)
             {
                 finishWorkerProcess();
-                if (success)
+                if (success && !isTvoeMode)
                 {
                     m_manualAssemblyWidget->clearFontsList();
                 }
@@ -1092,6 +1099,10 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
     AppSettings::instance().save();
     settings.setValue("manualRender/lastUsedPreset", m_manualRenderWidget->getCurrentPresetName());
+    if (m_manualExtractionWidget && m_manualExtractionWidget->isExtracting())
+    {
+        m_manualExtractionWidget->cancel();
+    }
     if (m_currentWorker)
     {
         logMessage("Запрошена отмена операции перед закрытием...", LogCategory::APP);

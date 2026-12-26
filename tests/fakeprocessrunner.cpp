@@ -2,6 +2,7 @@
 
 #include <QFileInfo>
 #include <QTimer>
+#include <algorithm>
 
 FakeProcessRunner::FakeProcessRunner(QObject* parent) : IProcessRunner(parent)
 {
@@ -76,11 +77,13 @@ bool FakeProcessRunner::executeAndWait(const QString& program, const QStringList
 
     if (base == QStringLiteral("ffprobe.exe") || base == QStringLiteral("ffprobe"))
     {
-        if (arguments.contains(QStringLiteral("-show_entries")) &&
-            arguments.contains(QStringLiteral("stream=codec_name,channels")))
+        const bool isAudioProbe = arguments.contains(QStringLiteral("-show_entries")) &&
+                                  std::any_of(arguments.cbegin(), arguments.cend(), [](const QString& arg)
+                                              { return arg.startsWith(QLatin1String("stream=codec_name,channels")); });
+        if (isAudioProbe)
         {
             output = QByteArrayLiteral(
-                R"({"streams":[{"codec_name":"pcm_s16le","channels":2}],"format":{"duration":"120.5"}})");
+                R"({"streams":[{"codec_name":"pcm_s16le","channels":2,"sample_fmt":"s16","bits_per_raw_sample":"16"}],"format":{"duration":"120.5"}})");
             return true;
         }
         if (arguments.contains(QStringLiteral("-show_entries")) &&

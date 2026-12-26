@@ -5,56 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-26
 
 ### Added
-- **Главы (MKV / MP4):** модуль `ChapterHelper` — разбор Matroska XML и JSON ffprobe, запись XML для mkvmerge, ffmetadata и пост-обработка MP4 (`applyChaptersToMp4`) без дублирования chapter-track в контейнере (`-map 0:v -map 0:a`).
-- Шаблон: флаг ожидания глав (`chaptersEnabled`), предупреждение в `MissingFilesDialog`, если глав нет ни во входе, ни во внешнем XML; ручная сборка/рендер: свой XML глав, строка пути в UI.
-- **Ручная сборка — шрифты:** кнопка «Очистить список»; список очищается после **успешной** сборки MKV (следующая серия без «хвоста» прошлых шрифтов); `ManualAssembler::finished(bool success)`.
-- `docs/concat-cfr-debug-report.md` — отчёт по отладке concat (CFR/setts, швы, `\fad`, проверки ffprobe/framemd5).
+- **Единый асинхронный `MediaProbe` и унифицированный `TrackSelectorDialog`:** разбор `mkvmerge -J` вынесен в тестируемый модуль без блокировки UI-потока.
+- **Единый модуль `AudioProcessor`:** инкапсулирует зондирование `ffprobe`, нормализацию NUGEN AMB и конвертацию WAV/FLAC → AAC / E-AC-3 5.1 / FLAC / PCM.
+- **Режим «Сборка для TVOЁ» (MKV) в «Ручной сборке»:** автоматическая конвертация ASS → SRT (с фильтрацией векторных рисунков, пустых реплик и опциональным исключением стилей надписей через `StyleSelectorDialog`), подготовка PCM-аудио (16/24-bit) и именование `[dub x tvoe] ...mkv`.
+- **E-AC-3 5.1 (640 kbps) и прямое WAV → AAC 2.0 (320 kbps):** для 6-канального PCM в MKV автоматически выбирается E-AC-3 5.1 640 kbps (без случайного апмикса 2.0 → 5.1); в «Ручном рендере» добавлено поле внешнего WAV/W64/FLAC аудио для прямого кодирования в AAC 2.0 320 kbps без двойного пережатия.
+- **UX ручных вкладок:**
+  - Drag&Drop файлов в «Ручной разборке», «Ручной сборке» и «Ручном рендере» (поддержка `.mp4` на входе рендера, защита от перезаписи исходника).
+  - Кнопка **«Тайминг глав»** в «Ручной разборке».
+  - Автоматическое формирование имени выходного MKV с ` - ` перед номером серии, санитизация запрещённых символов Windows, создание отсутствующей папки вывода и кнопка **«Открыть папку»**.
+  - Изменяемый разделитель (`middleSplitter`) в блоке шрифтов «Ручной сборки» с отключённым усечением путей (`Qt::ElideNone`).
+  - Версионирование стандартных пресетов рендера (`renderPresets/schemaVersion = 2`) и кнопка **«Сбросить стандартные»** в настройках.
+  - Информация о версии Windows (`VS_VERSION_INFO`) и отображение версии в заголовке окна.
+- **Тесты и инфраструктура:** CMake + Ninja + Qt 6.10 Widgets build, DI через `IProcessRunner`, новые unit-тесты (`MediaProbeTest`, `ManualAssemblerTest`, `AudioProcessorTest`, расширенный `ManualRendererTest` с `FakeProcessRunner`), CI (`clang-format`, `clang-tidy`, `ctest`, OpenCppCoverage).
 
 ### Changed
-- **Ручная сборка — главы:** путь к XML глав (`chaptersXmlPath`) учитывается **всегда**, если файл существует (не требуется галочка «Свой XML»). В режиме «Ручной» поле пути к XML показывается всегда. Рендер MP4: в команду ffmpeg добавлен `-map_chapters -1`, чтобы не копировать главы из исходного MKV в промежуточный MP4 перед записью глав из ffmetadata; при первой главе не с `00:00` добавляется техническая пустая глава `00:00`, чтобы FFmpeg не сдвигал `OP` в ноль.
-- **Ручная сборка MKV (`ManualAssembler`):** явные флаги дорожек как в авто-сборке — русское аудио default, оригинал `default no`; надписи `default + forced`; полные субтитры `default no` и `forced no`.
-- **Авто-сборка MKV:** для полных субтитров добавлен явный `--forced-display-flag 0:no` (согласовано с ручным режимом).
-- **Concat TB (авто `WorkflowManager` + ручной `ConcatTbRenderer`):**
-  - учёт B-frame overlap по длительности TS и `trim` в сегменте 2;
-  - для MP4: поправка «щели» в ~1 кадр между хвостом seg1 и головой seg2 (framemd5 + шаг кадра);
-  - порядок vf: `trim → setpts → subtitles` с якорем субтитров `qMin(kfBeforeTb+overlap, tbStart)` (без обрезки fade-in);
-  - финальная склейка: `-bsf:v setts` с рациональным FPS для CFR (`pts`+`dts`); VFR — без setts;
-  - коррекция старта seg3 при перекрытии суммарной длительности seg1+seg2 с границей keyframe;
-  - ручной путь: компенсация слишком длинного хвоста при `-ss` copy для MKV/WebM (seg3).
-- **`VideoTrack` / метаданные:** поля `avgFrameRate`, `isCfr` для решения о setts.
-- **`ManualRenderer`:** чтение `r_frame_rate` / `avg_frame_rate` из ffprobe, эвристика CFR, передача в `ConcatTbRenderer`.
+- **Единый стандарт аудио 320 kbps:** все дефолтные пресеты (NVIDIA NVENC, Intel QSV, CPU libx265) и конвертация аудио переведены с `256k` на `320k`.
+- **Унифицированная панель логов и диагностика ошибок:** общий `QSplitter` для лога, прогресса и отмены; сообщения уровней `Warning` и `Error` всегда выводятся независимо от фильтра категорий; добавлена буферизация последних строк stderr/stdout в `ManualAssembler`, `ManualRenderer` и `ManualExtractionWidget` и вывод итогового пути при успехе (`LogLevel::Success`).
+- **Надёжность `ManualExtractionWidget`:** исправлен запуск `ffmpeg` без `-i` при извлечении видео/субтитров из MP4, добавлена обработка предупреждения `mkvextract` (exit code `1`), асинхронная очередь задач, защита `setExternalBusy` и корректная отмена при закрытии окна.
+- **Надёжность `ManualRenderer`:** перенос всех аудио-опций (`-ac`, `-ar`, `-af`, `-profile:a`) в аудио-проход, безопасная токенная очистка `subtitles=%SIGNS%` из составных `-vf` цепочек, создание отсутствующей папки вывода, `completeBaseName()` для временных файлов и очистка временных файлов при отмене/ошибке.
+- **Надёжность `ManualAssembler` и `WorkflowManager`:** защита от re-entrant `processFinished` (`Qt::QueuedConnection`), защита от пережатия готового `.eac3`, потокобезопасная передача `WorkflowRunConfig` и сигналов в `MainWindow`.
+- **Централизация `QSettings`**, реорганизация кода (`src/core/`, `src/processing/`, `src/ui/`, `src/models/`, `ui/`), перенос `post_template_catalog.json` в CI-артефакт.
 
 ### Removed
-- Временная отладочная инструментация (логи в файлы, лишние ffmpeg-пробы в cleanup/join, неиспользуемые probe-хелперы).
-
-## [1.1.0] - 2026-02-05
-
-### Added
-- CMake build system (replaces qmake)
-- clang-tidy configuration for static analysis
-- clangd configuration for IDE integration
-- `.gitignore` file
-- `.vscode/extensions.json` with recommended extensions
-- `.vscode/settings.json` with project settings
-- `TODO.md` with future improvements roadmap
-- `CHANGELOG.md`
-
-### Changed
-- **Project structure reorganized:**
-  - `src/core/` — core classes (AppSettings, ProcessManager, WorkflowManager)
-  - `src/processing/` — processing classes (AssProcessor, FontFinder, RenderHelper, etc.)
-  - `src/ui/` — UI classes (MainWindow, dialogs, widgets)
-  - `src/models/` — data models (ReleaseTemplate)
-  - `ui/` — Qt Designer .ui files
-  - `resources/` — resources (.qrc, .rc, icons, font_finder_wrapper)
-- CI workflow updated for CMake build
-- Fixed clang warning: use `u'...'` for Cyrillic char literals in `assprocessor.cpp`
-
-### Removed
-- `DubbingTool.pro` (qmake project file, replaced by CMakeLists.txt)
+- `ConcatTbRenderer`, генерация ТБ (титров благодарности) и зависимость `Qt6::Multimedia`.
+- Устаревший `DubbingTool.pro` (qmake).
 
 ## [1.0.0] - Initial Release
 

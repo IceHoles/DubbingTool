@@ -65,6 +65,7 @@ signals:
 private slots:
     void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onProcessText(const QString& output);
+    void onProcessError(const QString& error);
     void onBitrateCheckFinished(RerenderDecision decision, const RenderPreset& newPreset);
 
 private:
@@ -92,6 +93,7 @@ private:
 
     QStringList m_currentVideoArgs;
     QStringList m_currentAudioArgs;
+    QStringList m_lastProcessLines;
 };
 
 #endif // MANUALRENDERER_H

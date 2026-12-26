@@ -1,10 +1,13 @@
 #include "appsettings.h"
+#include "assprocessor.h"
 #include "fakeprocessrunner.h"
 #include "manualassembler.h"
 
 #include <QDir>
+#include <QFile>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTextStream>
 
 #include <QtTest/QtTest>
 
@@ -26,6 +29,10 @@ private slots:
     void testAudioConversion2ChPcmRejectsEac3FallbackToAac();
     void testAudioConversionPreEncodedEac3IsNotReencoded();
     void testFinishedNotEmittedBeforeMkvmergeCompletes();
+    void testDeriveTvoeOutputFileName();
+    void testTvoeAssemblyWithWavAndAssStrippingSigns();
+    void testTvoeAssemblyWithFlacDecodesToPcmFirst();
+    void testTvoeAssemblyRejectsLossyAudio();
 };
 
 void ManualAssemblerTest::initTestCase()
@@ -530,6 +537,197 @@ void ManualAssemblerTest::testFinishedNotEmittedBeforeMkvmergeCompletes()
     QCOMPARE(spyProcFinished.count(), 2);
     QCOMPARE(fakeRunner.startInvocations().size(), 2);
     QVERIFY(fakeRunner.startInvocations().last().program.contains(QStringLiteral("mkvmerge")));
+}
+
+void ManualAssemblerTest::testDeriveTvoeOutputFileName()
+{
+    QCOMPARE(ManualAssembler::deriveTvoeOutputFileName(QStringLiteral("[DUB] Title - 05.mkv")),
+             QStringLiteral("[DUB x TVOЁ] Title - 05.mkv"));
+    QCOMPARE(ManualAssembler::deriveTvoeOutputFileName(QStringLiteral("[DUB x TVOЁ] Title - 05.mkv")),
+             QStringLiteral("[DUB x TVOЁ] Title - 05.mkv"));
+    QCOMPARE(ManualAssembler::deriveTvoeOutputFileName(QStringLiteral("[dub x tvoe] Title - 05.mkv")),
+             QStringLiteral("[dub x tvoe] Title - 05.mkv"));
+    QCOMPARE(ManualAssembler::deriveTvoeOutputFileName(QStringLiteral("Title.mkv")),
+             QStringLiteral("[DUB x TVOЁ] Title.mkv"));
+    QCOMPARE(ManualAssembler::deriveTvoeOutputFileName(QString()), QString());
+}
+
+void ManualAssemblerTest::testTvoeAssemblyWithWavAndAssStrippingSigns()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString assPath = tempDir.filePath(QStringLiteral("subs.ass"));
+    QFile assFile(assPath);
+    QVERIFY(assFile.open(QIODevice::WriteOnly | QIODevice::Text));
+    QTextStream out(&assFile);
+    out.setEncoding(QStringConverter::Utf8);
+    out << "[Script Info]\n"
+        << "Title: Test\n\n"
+        << "[V4+ Styles]\n"
+        << "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+           "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
+           "MarginR, MarginV, Encoding\n"
+        << "Style: Default,Arial,40,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,"
+           "1\n"
+        << "Style: SignStyle,Arial,40,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,"
+           "1\n\n"
+        << "[Events]\n"
+        << "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        << "Dialogue: 0,0:00:01.00,0:00:03.00,Default,Hero,0,0,0,,Hello world\n"
+        << "Dialogue: 0,0:00:04.00,0:00:06.00,SignStyle,,0,0,0,,Remove by style\n"
+        << "Dialogue: 0,0:00:07.00,0:00:09.00,Default,SignActor,0,0,0,,Remove by actor\n"
+        << "Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}\n"
+        << "Dialogue: 0,0:00:13.00,0:00:14.00,Default,,0,0,0,,{\\fad(100,100)}\n"
+        << "Dialogue: 0,0:00:15.00,0:00:17.00,Default,Hero,0,0,0,,Second line\n";
+    assFile.close();
+
+    // Verify AssProcessor::convertToSrt directly
+    const QString checkSrtPath = tempDir.filePath(QStringLiteral("check.srt"));
+    AssProcessor assProcessor;
+    QVERIFY(assProcessor.convertToSrt(assPath, checkSrtPath, {QStringLiteral("SignStyle"), QStringLiteral("SignActor")},
+                                      true));
+    QFile checkSrt(checkSrtPath);
+    QVERIFY(checkSrt.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString srtContent = QString::fromUtf8(checkSrt.readAll());
+    checkSrt.close();
+    QVERIFY(srtContent.contains(QStringLiteral("Hello world")));
+    QVERIFY(srtContent.contains(QStringLiteral("Second line")));
+    QVERIFY(!srtContent.contains(QStringLiteral("Remove by style")));
+    QVERIFY(!srtContent.contains(QStringLiteral("Remove by actor")));
+    QVERIFY(!srtContent.contains(QStringLiteral("m 0 0 l 100 0")));
+    QVERIFY(!srtContent.contains(QStringLiteral("00:00:13,000")));
+
+    // Verify ManualAssembler TVOЁ mode with container MP4 + WAV + ASS
+    const QString wavPath = tempDir.filePath(QStringLiteral("voice.wav"));
+    QVariantMap params;
+    params[QStringLiteral("tvoeMode")] = true;
+    params[QStringLiteral("tvoeStripSigns")] = true;
+    params[QStringLiteral("tvoeSignStyles")] = QStringList({QStringLiteral("SignStyle"), QStringLiteral("SignActor")});
+    params[QStringLiteral("videoPath")] = tempDir.filePath(QStringLiteral("sample.mp4"));
+    params[QStringLiteral("videoTrackId")] = 0;
+    params[QStringLiteral("russianAudioPath")] = wavPath;
+    params[QStringLiteral("subtitlesPath")] = assPath;
+    params[QStringLiteral("outputName")] = QStringLiteral("[DUB] Title - 05.mkv");
+    params[QStringLiteral("workDir")] = tempDir.path();
+    params[QStringLiteral("normalizeAudio")] = false;
+    params[QStringLiteral("convertAudio")] = true; // must be ignored in TVOЁ mode
+
+    FakeProcessRunner fakeRunner;
+    fakeRunner.setCustomExecuteResponse(
+        QStringLiteral("ffprobe"), true,
+        QByteArrayLiteral(
+            R"({"streams":[{"codec_name":"pcm_s24le","channels":2,"sample_fmt":"s32","bits_per_raw_sample":"24"}],"format":{"duration":"60.0"}})"));
+
+    ManualAssembler assembler(params, nullptr, &fakeRunner);
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+    assembler.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QCOMPARE(spyFinished.takeFirst().at(0).toBool(), true);
+
+    const auto starts = fakeRunner.startInvocations();
+    QCOMPARE(starts.size(), 1);
+    QVERIFY(starts.first().program.contains(QStringLiteral("mkvmerge")));
+    const QStringList args = starts.first().arguments;
+    QVERIFY(args.contains(QStringLiteral("--video-tracks")));
+    QVERIFY(args.contains(QStringLiteral("--no-audio")));
+    QVERIFY(args.contains(QStringLiteral("--no-subtitles")));
+    QVERIFY(args.contains(QStringLiteral("--no-attachments")));
+    QVERIFY(args.contains(QStringLiteral("--no-chapters")));
+    QVERIFY(args.contains(wavPath));
+    QVERIFY(args.at(args.indexOf(QStringLiteral("-o")) + 1).endsWith(QStringLiteral("[DUB x TVOЁ] Title - 05.mkv")));
+
+    bool hasSrtArg = false;
+    for (const QString& arg : args)
+    {
+        if (arg.endsWith(QStringLiteral(".srt"), Qt::CaseInsensitive))
+        {
+            hasSrtArg = true;
+            break;
+        }
+    }
+    QVERIFY(hasSrtArg);
+    QVERIFY(!QFile::exists(tempDir.filePath(QStringLiteral("dt_temp_tvoe_subs.srt"))));
+}
+
+void ManualAssemblerTest::testTvoeAssemblyWithFlacDecodesToPcmFirst()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString flacPath = tempDir.filePath(QStringLiteral("voice.flac"));
+    QVariantMap params;
+    params[QStringLiteral("tvoeMode")] = true;
+    params[QStringLiteral("videoPath")] = tempDir.filePath(QStringLiteral("sample.mkv"));
+    params[QStringLiteral("russianAudioPath")] = flacPath;
+    params[QStringLiteral("outputName")] = QStringLiteral("[DUB] Title - 01.mkv");
+    params[QStringLiteral("workDir")] = tempDir.path();
+    params[QStringLiteral("normalizeAudio")] = false;
+
+    FakeProcessRunner fakeRunner;
+    fakeRunner.setCustomExecuteResponse(
+        QStringLiteral("ffprobe"), true,
+        QByteArrayLiteral(
+            R"({"streams":[{"codec_name":"flac","channels":2,"sample_fmt":"s32","bits_per_raw_sample":"24"}],"format":{"duration":"60.0"}})"));
+
+    ManualAssembler assembler(params, nullptr, &fakeRunner);
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+    assembler.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QCOMPARE(spyFinished.takeFirst().at(0).toBool(), true);
+
+    const auto starts = fakeRunner.startInvocations();
+    QCOMPARE(starts.size(), 2);
+    QVERIFY(starts.at(0).program.contains(QStringLiteral("ffmpeg")));
+    const QStringList ffmpegArgs = starts.at(0).arguments;
+    QVERIFY(ffmpegArgs.contains(QStringLiteral("-c:a")));
+    QCOMPARE(ffmpegArgs.at(ffmpegArgs.indexOf(QStringLiteral("-c:a")) + 1), QStringLiteral("pcm_s24le"));
+    const QString tempWav = ffmpegArgs.last();
+    QVERIFY(tempWav.endsWith(QStringLiteral(".wav")));
+
+    QVERIFY(starts.at(1).program.contains(QStringLiteral("mkvmerge")));
+    QVERIFY(starts.at(1).arguments.contains(tempWav));
+}
+
+void ManualAssemblerTest::testTvoeAssemblyRejectsLossyAudio()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    QVariantMap params;
+    params[QStringLiteral("tvoeMode")] = true;
+    params[QStringLiteral("videoPath")] = tempDir.filePath(QStringLiteral("sample.mkv"));
+    params[QStringLiteral("russianAudioPath")] = tempDir.filePath(QStringLiteral("voice.mka"));
+    params[QStringLiteral("outputName")] = QStringLiteral("[DUB] Title - 01.mkv");
+    params[QStringLiteral("workDir")] = tempDir.path();
+    params[QStringLiteral("normalizeAudio")] = false;
+
+    FakeProcessRunner fakeRunner;
+    fakeRunner.setCustomExecuteResponse(
+        QStringLiteral("ffprobe"), true,
+        QByteArrayLiteral(R"({"streams":[{"codec_name":"aac","channels":2}],"format":{"duration":"60.0"}})"));
+
+    ManualAssembler assembler(params, nullptr, &fakeRunner);
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+    QSignalSpy spyLog(&assembler, &ManualAssembler::logMessage);
+    assembler.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QCOMPARE(spyFinished.takeFirst().at(0).toBool(), false);
+    QVERIFY(fakeRunner.startInvocations().isEmpty());
+
+    bool foundError = false;
+    for (const QList<QVariant>& entry : spyLog)
+    {
+        if (entry.at(2).value<LogLevel>() == LogLevel::Error && entry.at(0).toString().contains(QStringLiteral("TVOЁ")))
+        {
+            foundError = true;
+            break;
+        }
+    }
+    QVERIFY(foundError);
 }
 
 QTEST_MAIN(ManualAssemblerTest)

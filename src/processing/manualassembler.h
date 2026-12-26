@@ -32,6 +32,7 @@ public:
 
     static QString suggestOutputFileName(const QString& videoPath);
     static QString sanitizeOutputFileName(const QString& outputName);
+    static QString deriveTvoeOutputFileName(const QString& outputName);
 
 public slots:
     void cancelOperation();
@@ -51,9 +52,13 @@ private slots:
 private:
     void normalizeAudio();
     void convertAudio();
+    void prepareTvoeAudioAndAssemble();
     void processSubtitlesAndAssemble();
     QString resolveChaptersPathForMkvMerge();
+    bool resolveOutputPath(QString& outFullPath, QString& outTargetDir);
+    void cleanupTempFiles();
     void assemble();
+    void assembleTvoeMaster();
 
     QVariantMap m_params;
     IProcessRunner* m_processRunner = nullptr;
@@ -71,6 +76,8 @@ private:
     bool m_finishedEmitted = false;
 
     QString m_finalMkvPath;
+    QString m_tempTvoeSrtPath;
+    QString m_tempTvoePcmWavPath;
     QStringList m_lastMkvmergeLines;
 };
 

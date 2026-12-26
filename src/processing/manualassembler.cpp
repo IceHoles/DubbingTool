@@ -1,6 +1,7 @@
 #include "manualassembler.h"
 
 #include "appsettings.h"
+#include "assprocessor.h"
 #include "audioprocessor.h"
 #include "chapterhelper.h"
 #include "processmanager.h"
@@ -45,6 +46,7 @@ ManualAssembler::ManualAssembler(const QVariantMap& params, QObject* parent, IPr
 
 ManualAssembler::~ManualAssembler()
 {
+    cleanupTempFiles();
     if (m_processRunner && m_ownsProcessRunner)
     {
         m_processRunner->killProcess();
@@ -54,12 +56,18 @@ ManualAssembler::~ManualAssembler()
 void ManualAssembler::start()
 {
     emit logMessage("--- Начало ручной сборки ---", LogCategory::APP);
+    cleanupTempFiles();
     m_finishedEmitted = false;
     m_currentStep = Step::Idle;
 
+    const bool tvoeMode = m_params.value(QStringLiteral("tvoeMode"), false).toBool();
     if (m_params["normalizeAudio"].toBool())
     {
         normalizeAudio();
+    }
+    else if (tvoeMode)
+    {
+        prepareTvoeAudioAndAssemble();
     }
     else if (m_params["convertAudio"].toBool())
     {
@@ -80,7 +88,11 @@ void ManualAssembler::normalizeAudio()
     const QString originalAudioPath = m_params["russianAudioPath"].toString();
     if (!m_audioProcessor->startNormalization(originalAudioPath))
     {
-        if (m_params["convertAudio"].toBool())
+        if (m_params.value(QStringLiteral("tvoeMode"), false).toBool())
+        {
+            prepareTvoeAudioAndAssemble();
+        }
+        else if (m_params["convertAudio"].toBool())
         {
             convertAudio();
         }
@@ -100,7 +112,11 @@ void ManualAssembler::onNormalizationFinished(bool success, const QString& outpu
     }
 
     m_params["russianAudioPath"] = outputPath;
-    if (m_params["convertAudio"].toBool())
+    if (m_params.value(QStringLiteral("tvoeMode"), false).toBool())
+    {
+        prepareTvoeAudioAndAssemble();
+    }
+    else if (m_params["convertAudio"].toBool())
     {
         convertAudio();
     }
@@ -212,16 +228,277 @@ void ManualAssembler::onConversionFinished(bool success, const QString& outputPa
         return;
     }
 
+    const bool tvoeMode = m_params.value(QStringLiteral("tvoeMode"), false).toBool();
     if (success)
     {
         m_params["russianAudioPath"] = outputPath;
-        processSubtitlesAndAssemble();
+        if (tvoeMode)
+        {
+            assembleTvoeMaster();
+        }
+        else
+        {
+            processSubtitlesAndAssemble();
+        }
     }
     else
     {
+        cleanupTempFiles();
         emit logMessage("Ошибка конвертации аудио.", LogCategory::APP, LogLevel::Error);
+        m_finishedEmitted = true;
         emit finished(false);
     }
+}
+
+void ManualAssembler::prepareTvoeAudioAndAssemble()
+{
+    const QString audioPath = m_params.value(QStringLiteral("russianAudioPath")).toString().trimmed();
+    if (audioPath.isEmpty())
+    {
+        assembleTvoeMaster();
+        return;
+    }
+
+    const AudioProbeInfo info = AudioProcessor::probeAudioInfo(audioPath, m_processRunner);
+    if (info.isPcm())
+    {
+        emit logMessage(QStringLiteral("TVOЁ: используется несжатое PCM-аудио без перекодирования."), LogCategory::APP);
+        assembleTvoeMaster();
+        return;
+    }
+
+    if (info.isFlac())
+    {
+        QString fullOut;
+        QString targetDir;
+        if (!resolveOutputPath(fullOut, targetDir) || targetDir.isEmpty())
+        {
+            targetDir = QFileInfo(audioPath).absolutePath();
+        }
+
+        m_currentStep = Step::ConvertingAudio;
+        m_tempTvoePcmWavPath = QDir(targetDir).filePath(QStringLiteral("dt_temp_tvoe_pcm.wav"));
+        QFile::remove(m_tempTvoePcmWavPath);
+
+        const QString pcmCodec = info.preferredPcmCodec();
+        emit logMessage(QStringLiteral("TVOЁ: декодирование FLAC в несжатый PCM WAV (%1)...").arg(pcmCodec),
+                        LogCategory::APP);
+        m_audioProcessor->startConversion(audioPath, m_tempTvoePcmWavPath, pcmCodec, 0);
+        return;
+    }
+
+    const QString codecDesc = info.codecName.isEmpty() ? QStringLiteral("неизвестно") : info.codecName;
+    emit logMessage(
+        QStringLiteral("Ошибка (TVOЁ): требуется несжатое аудио (WAV/PCM или FLAC); обнаружено: %1.").arg(codecDesc),
+        LogCategory::APP, LogLevel::Error);
+    cleanupTempFiles();
+    m_finishedEmitted = true;
+    emit finished(false);
+}
+
+void ManualAssembler::cleanupTempFiles()
+{
+    if (!m_tempTvoeSrtPath.isEmpty())
+    {
+        QFile::remove(m_tempTvoeSrtPath);
+        m_tempTvoeSrtPath.clear();
+    }
+    if (!m_tempTvoePcmWavPath.isEmpty())
+    {
+        QFile::remove(m_tempTvoePcmWavPath);
+        m_tempTvoePcmWavPath.clear();
+    }
+}
+
+bool ManualAssembler::resolveOutputPath(QString& outFullPath, QString& outTargetDir)
+{
+    const QString workDir = m_params["workDir"].toString().trimmed();
+    const QString outputName = sanitizeOutputFileName(m_params["outputName"].toString());
+
+    if (outputName.isEmpty())
+    {
+        emit logMessage("Критическая ошибка: не указан выходной файл.", LogCategory::APP, LogLevel::Error);
+        return false;
+    }
+
+    QString targetDir;
+    if (!workDir.isEmpty())
+    {
+        if (!QDir().mkpath(workDir))
+        {
+            emit logMessage(QStringLiteral("Критическая ошибка: не удалось создать папку сохранения: %1")
+                                .arg(QDir::toNativeSeparators(workDir)),
+                            LogCategory::APP, LogLevel::Error);
+            return false;
+        }
+        targetDir = workDir;
+    }
+    else
+    {
+        const QString videoPath = m_params["videoPath"].toString().trimmed();
+        const QString rusAudioPath = m_params["russianAudioPath"].toString().trimmed();
+        if (!videoPath.isEmpty())
+        {
+            targetDir = QFileInfo(videoPath).absolutePath();
+        }
+        else if (!rusAudioPath.isEmpty())
+        {
+            targetDir = QFileInfo(rusAudioPath).absolutePath();
+        }
+    }
+
+    const QString fullOutputPath = targetDir.isEmpty() ? outputName : QDir(targetDir).filePath(outputName);
+    if (fullOutputPath.isEmpty())
+    {
+        emit logMessage("Критическая ошибка: не удалось определить путь для сохранения файла.", LogCategory::APP,
+                        LogLevel::Error);
+        return false;
+    }
+
+    outFullPath = fullOutputPath;
+    outTargetDir = targetDir;
+    return true;
+}
+
+void ManualAssembler::assembleTvoeMaster()
+{
+    m_currentStep = Step::AssemblingMkv;
+    m_lastMkvmergeLines.clear();
+    emit logMessage(QStringLiteral("Сборка мастер-MKV для TVOЁ (PCM + SRT, без глав)..."), LogCategory::APP);
+    emit progressUpdated(-1, QStringLiteral("Сборка MKV (TVOЁ)"));
+
+    const QString mkvmergePath = AppSettings::instance().mkvmergePath();
+    QString resolvedPath;
+    QString targetDir;
+    if (!resolveOutputPath(resolvedPath, targetDir))
+    {
+        cleanupTempFiles();
+        m_finishedEmitted = true;
+        emit finished(false);
+        return;
+    }
+
+    const QString tvoeFileName = deriveTvoeOutputFileName(QFileInfo(resolvedPath).fileName());
+    const QString fullOutputPath = targetDir.isEmpty() ? tvoeFileName : QDir(targetDir).filePath(tvoeFileName);
+    m_finalMkvPath = fullOutputPath;
+
+    QString srtPath;
+    const QString subsPath = m_params.value(QStringLiteral("subtitlesPath")).toString().trimmed();
+    if (!subsPath.isEmpty())
+    {
+        if (subsPath.endsWith(QLatin1String(".srt"), Qt::CaseInsensitive))
+        {
+            srtPath = subsPath;
+        }
+        else
+        {
+            const QString srtDir = targetDir.isEmpty() ? QFileInfo(subsPath).absolutePath() : targetDir;
+            m_tempTvoeSrtPath = QDir(srtDir).filePath(QStringLiteral("dt_temp_tvoe_subs.srt"));
+            QFile::remove(m_tempTvoeSrtPath);
+
+            AssProcessor assProcessor;
+            connect(&assProcessor, &AssProcessor::logMessage, this, &ManualAssembler::logMessage);
+
+            const bool stripSigns = m_params.value(QStringLiteral("tvoeStripSigns"), false).toBool();
+            const QStringList signStyles =
+                stripSigns ? m_params.value(QStringLiteral("tvoeSignStyles")).toStringList() : QStringList();
+            if (!assProcessor.convertToSrt(subsPath, m_tempTvoeSrtPath, signStyles, stripSigns))
+            {
+                emit logMessage(QStringLiteral("Ошибка (TVOЁ): не удалось конвертировать субтитры в SRT."),
+                                LogCategory::APP, LogLevel::Error);
+                cleanupTempFiles();
+                m_finishedEmitted = true;
+                emit finished(false);
+                return;
+            }
+            srtPath = m_tempTvoeSrtPath;
+        }
+    }
+
+    QStringList args;
+    args << QStringLiteral("-o") << fullOutputPath;
+
+    const QString studio = m_params.value(QStringLiteral("studio")).toString();
+    const QString lang = m_params.value(QStringLiteral("language")).toString();
+    const QString subAuthor = m_params.value(QStringLiteral("subAuthor")).toString();
+    const int videoTrackId = m_params.value(QStringLiteral("videoTrackId"), 0).toInt();
+
+    QStringList trackOrder;
+    int nextFileIndex = 0;
+
+    if (m_params.contains(QStringLiteral("videoPath")))
+    {
+        const QString videoPath = m_params.value(QStringLiteral("videoPath")).toString();
+        if (!videoPath.isEmpty())
+        {
+            const QString ext = QFileInfo(videoPath).suffix().toLower();
+            const bool isContainer =
+                (ext == QLatin1String("mp4") || ext == QLatin1String("mkv") || ext == QLatin1String("m4v") ||
+                 ext == QLatin1String("mov") || ext == QLatin1String("ts"));
+
+            const int videoFileIndex = nextFileIndex++;
+            trackOrder << QStringLiteral("%1:%2").arg(videoFileIndex).arg(videoTrackId);
+
+            if (isContainer)
+            {
+                args << QStringLiteral("--video-tracks") << QString::number(videoTrackId);
+                if (!lang.isEmpty())
+                {
+                    args << QStringLiteral("--language") << QStringLiteral("%1:%2").arg(videoTrackId).arg(lang);
+                }
+                if (!studio.isEmpty())
+                {
+                    args << QStringLiteral("--track-name")
+                         << QStringLiteral("%1:Видеоряд [%2]").arg(videoTrackId).arg(studio);
+                }
+                args << QStringLiteral("--no-audio") << QStringLiteral("--no-subtitles")
+                     << QStringLiteral("--no-attachments") << QStringLiteral("--no-chapters");
+            }
+            else
+            {
+                if (!lang.isEmpty())
+                {
+                    args << QStringLiteral("--language") << QStringLiteral("0:") + lang;
+                }
+                if (!studio.isEmpty())
+                {
+                    args << QStringLiteral("--track-name") << QStringLiteral("0:Видеоряд [%1]").arg(studio);
+                }
+            }
+
+            args << videoPath;
+        }
+    }
+
+    const QString rusAudioPath = m_params.value(QStringLiteral("russianAudioPath")).toString().trimmed();
+    if (!rusAudioPath.isEmpty())
+    {
+        const int rusAudioFileIndex = nextFileIndex++;
+        trackOrder << QStringLiteral("%1:0").arg(rusAudioFileIndex);
+        args << QStringLiteral("--default-track-flag") << QStringLiteral("0:yes") << QStringLiteral("--language")
+             << QStringLiteral("0:rus") << QStringLiteral("--track-name") << QStringLiteral("0:Русский [Дубляжная]");
+        args << rusAudioPath;
+    }
+
+    if (!srtPath.isEmpty())
+    {
+        const int srtFileIndex = nextFileIndex++;
+        trackOrder << QStringLiteral("%1:0").arg(srtFileIndex);
+        const QString trackName =
+            subAuthor.isEmpty() ? QStringLiteral("0:Субтитры") : QStringLiteral("0:Субтитры [%1]").arg(subAuthor);
+        args << QStringLiteral("--default-track-flag") << QStringLiteral("0:no")
+             << QStringLiteral("--forced-display-flag") << QStringLiteral("0:no") << QStringLiteral("--language")
+             << QStringLiteral("0:rus") << QStringLiteral("--track-name") << trackName << srtPath;
+    }
+
+    if (trackOrder.size() > 1)
+    {
+        args << QStringLiteral("--track-order") << trackOrder.join(QLatin1Char(','));
+    }
+
+    emit logMessage(QStringLiteral("Выходной файл (TVOЁ): %1").arg(QDir::toNativeSeparators(fullOutputPath)),
+                    LogCategory::APP);
+    m_processRunner->startProcess(mkvmergePath, args);
 }
 
 void ManualAssembler::processSubtitlesAndAssemble()
@@ -317,50 +594,10 @@ void ManualAssembler::assemble()
     emit progressUpdated(-1, "Сборка MKV");
 
     QString mkvmergePath = AppSettings::instance().mkvmergePath();
-    const QString workDir = m_params["workDir"].toString().trimmed();
-    const QString outputName = sanitizeOutputFileName(m_params["outputName"].toString());
-
-    if (outputName.isEmpty())
-    {
-        emit logMessage("Критическая ошибка: не указан выходной файл.", LogCategory::APP, LogLevel::Error);
-        m_finishedEmitted = true;
-        emit finished(false);
-        return;
-    }
-
+    QString fullOutputPath;
     QString targetDir;
-    if (!workDir.isEmpty())
+    if (!resolveOutputPath(fullOutputPath, targetDir))
     {
-        if (!QDir().mkpath(workDir))
-        {
-            emit logMessage(QStringLiteral("Критическая ошибка: не удалось создать папку сохранения: %1")
-                                .arg(QDir::toNativeSeparators(workDir)),
-                            LogCategory::APP, LogLevel::Error);
-            m_finishedEmitted = true;
-            emit finished(false);
-            return;
-        }
-        targetDir = workDir;
-    }
-    else
-    {
-        const QString videoPath = m_params["videoPath"].toString().trimmed();
-        const QString rusAudioPath = m_params["russianAudioPath"].toString().trimmed();
-        if (!videoPath.isEmpty())
-        {
-            targetDir = QFileInfo(videoPath).absolutePath();
-        }
-        else if (!rusAudioPath.isEmpty())
-        {
-            targetDir = QFileInfo(rusAudioPath).absolutePath();
-        }
-    }
-
-    const QString fullOutputPath = targetDir.isEmpty() ? outputName : QDir(targetDir).filePath(outputName);
-    if (fullOutputPath.isEmpty())
-    {
-        emit logMessage("Критическая ошибка: не удалось определить путь для сохранения файла.", LogCategory::APP,
-                        LogLevel::Error);
         m_finishedEmitted = true;
         emit finished(false);
         return;
@@ -587,6 +824,7 @@ void ManualAssembler::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
     if ((m_processRunner != nullptr) && m_processRunner->wasKilled())
     {
         m_currentStep = Step::Idle;
+        cleanupTempFiles();
         if (!m_finishedEmitted)
         {
             m_finishedEmitted = true;
@@ -599,6 +837,7 @@ void ManualAssembler::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
     if (m_currentStep == Step::AssemblingMkv)
     {
         m_currentStep = Step::Idle;
+        cleanupTempFiles();
         if (exitCode == 1 && exitStatus == QProcess::NormalExit)
         {
             emit logMessage("mkvmerge завершился с предупреждением (exit code 1). Сборка успешна.",
@@ -688,6 +927,7 @@ void ManualAssembler::cancelOperation()
     {
         m_processRunner->killProcess();
     }
+    cleanupTempFiles();
 
     if ((prevStep == Step::NormalizingAudio || (prevStep == Step::ConvertingAudio && audioIdleBeforeCancel)) &&
         !m_finishedEmitted)
@@ -785,4 +1025,31 @@ QString ManualAssembler::sanitizeOutputFileName(const QString& outputName)
     static const QRegularExpression multiSpaceRe(QStringLiteral(R"(\s{2,})"));
     clean.replace(multiSpaceRe, QStringLiteral(" "));
     return clean.trimmed();
+}
+
+QString ManualAssembler::deriveTvoeOutputFileName(const QString& outputName)
+{
+    const QString trimmed = outputName.trimmed();
+    if (trimmed.isEmpty())
+    {
+        return QString();
+    }
+
+    static const QRegularExpression tvoePrefixRe(QStringLiteral(R"(^\[DUB\s*x\s*TVO[ЁЕE]\])"),
+                                                 QRegularExpression::CaseInsensitiveOption);
+    if (tvoePrefixRe.match(trimmed).hasMatch())
+    {
+        return trimmed;
+    }
+
+    static const QRegularExpression dubPrefixRe(QStringLiteral(R"(^\[DUB\]\s*)"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    if (dubPrefixRe.match(trimmed).hasMatch())
+    {
+        QString result = trimmed;
+        result.replace(dubPrefixRe, QStringLiteral("[DUB x TVOЁ] "));
+        return result;
+    }
+
+    return QStringLiteral("[DUB x TVOЁ] %1").arg(trimmed);
 }

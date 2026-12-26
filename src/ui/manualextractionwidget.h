@@ -24,6 +24,10 @@ public:
     ~ManualExtractionWidget();
     void cancel();
     void setExternalBusy(bool busy);
+    bool isExtracting() const
+    {
+        return m_isExtracting;
+    }
 
 signals:
     // Используем ваш enum LogCategory, убедитесь что он виден (через include appsettings.h или workflowmanager.h)
@@ -41,6 +45,7 @@ protected:
 private slots:
     void onProcessStdOut(const QString& output);
     void onProcessStdErr(const QString& output);
+    void onProcessError(const QString& error);
     void onBrowseClicked();
     void onExtractClicked();
     void on_chapterTimingsButton_clicked();
@@ -63,6 +68,7 @@ private:
         QStringList args;
         QString description;
     };
+    QStringList m_lastProcessLines;
     QQueue<ExtractionTask> m_taskQueue;
     void runNextTask();
 

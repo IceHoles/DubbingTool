@@ -4,6 +4,7 @@
 #include "fontfinder.h"
 #include "manualassembler.h"
 #include "mediaprobe.h"
+#include "styleselectordialog.h"
 #include "trackselectordialog.h"
 #include "ui_manualassemblywidget.h"
 
@@ -17,6 +18,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QTimer>
 #include <QUrl>
@@ -45,6 +47,7 @@ ManualAssemblyWidget::ManualAssemblyWidget(QWidget* parent)
     connect(ui->convertAudioCheckBox, &QCheckBox::toggled, ui->convertAudioFormatComboBox, &QComboBox::setVisible);
     connect(ui->manualChaptersCustomCheckBox, &QCheckBox::toggled, this,
             [this](bool) { updateChaptersUiVisibility(); });
+    connect(ui->tvoeModeCheckBox, &QCheckBox::toggled, this, [this](bool) { updateTvoeUiState(); });
     connect(ui->chapterTimingsButton, &QPushButton::clicked, this,
             [this]() { emit chapterTimingsRequested(chapterTimingSourcePath()); });
 
@@ -65,6 +68,7 @@ ManualAssemblyWidget::ManualAssemblyWidget(QWidget* parent)
     ui->convertAudioFormatComboBox->setItemData(3, QStringLiteral("eac3"));
     ui->convertAudioFormatComboBox->setVisible(ui->convertAudioCheckBox->isChecked());
     updateChaptersUiVisibility();
+    updateTvoeUiState();
 
     // Настройка пресетов авторов сабов
     ui->subAuthorComboBox->setEditable(true);
@@ -181,12 +185,16 @@ void ManualAssemblyWidget::onMediaProbeFinished(const QString& filePath, const M
     const bool userExplicitlyClicked = m_notifyIfNoAudio;
     m_notifyIfNoAudio = false;
 
+    const bool tvoeMode = ui->tvoeModeCheckBox->isChecked();
     if (m_videoAudioTracks.isEmpty())
     {
         m_hasAudioInVideo = false;
         m_selectedVideoAudioTrackId = -1;
         ui->selectAudioFromVideoButton->setEnabled(false);
-        ui->originalAudioPathEdit->setPlaceholderText(QString());
+        if (!tvoeMode)
+        {
+            ui->originalAudioPathEdit->setPlaceholderText(QString());
+        }
         if (userExplicitlyClicked)
         {
             QMessageBox::information(this, "Аудиодорожки", "В выбранном видеофайле не обнаружено аудиодорожек.");
@@ -196,15 +204,18 @@ void ManualAssemblyWidget::onMediaProbeFinished(const QString& filePath, const M
     {
         m_hasAudioInVideo = true;
         m_selectedVideoAudioTrackId = m_videoAudioTracks.first().id;
-        ui->selectAudioFromVideoButton->setEnabled(true);
+        ui->selectAudioFromVideoButton->setEnabled(!tvoeMode);
         const auto& t = m_videoAudioTracks.first();
-        ui->originalAudioPathEdit->setPlaceholderText(
-            QString("Из видео: дорожка #%1 (%2, %3)").arg(t.id).arg(t.language.toUpper()).arg(t.codec));
+        if (!tvoeMode)
+        {
+            ui->originalAudioPathEdit->setPlaceholderText(
+                QString("Из видео: дорожка #%1 (%2, %3)").arg(t.id).arg(t.language.toUpper()).arg(t.codec));
+        }
         if (t.language != "und" && !t.language.isEmpty())
         {
             ui->languageEdit->setText(t.language);
         }
-        if (userExplicitlyClicked)
+        if (!tvoeMode && userExplicitlyClicked)
         {
             promptUserForAudioTrack(m_videoAudioTracks);
         }
@@ -212,15 +223,19 @@ void ManualAssemblyWidget::onMediaProbeFinished(const QString& filePath, const M
     else
     {
         m_hasAudioInVideo = true;
-        ui->selectAudioFromVideoButton->setEnabled(true);
-        if (m_autoPromptAudio || userExplicitlyClicked)
+        ui->selectAudioFromVideoButton->setEnabled(!tvoeMode);
+        if (!tvoeMode)
         {
-            promptUserForAudioTrack(m_videoAudioTracks);
-        }
-        else
-        {
-            ui->originalAudioPathEdit->setPlaceholderText(
-                QString("Из видео: найдено %1 аудиодорожек (нажмите «Из видео...»)").arg(m_videoAudioTracks.size()));
+            if (m_autoPromptAudio || userExplicitlyClicked)
+            {
+                promptUserForAudioTrack(m_videoAudioTracks);
+            }
+            else
+            {
+                ui->originalAudioPathEdit->setPlaceholderText(
+                    QString("Из видео: найдено %1 аудиодорожек (нажмите «Из видео...»)")
+                        .arg(m_videoAudioTracks.size()));
+            }
         }
     }
 }
@@ -312,6 +327,68 @@ void ManualAssemblyWidget::updateChaptersUiVisibility()
     ui->manualChaptersXmlPathRowWidget->setVisible(showPathRow);
 }
 
+bool ManualAssemblyWidget::isTvoeMode() const
+{
+    return ui->tvoeModeCheckBox->isChecked();
+}
+
+void ManualAssemblyWidget::updateTvoeUiState()
+{
+    const bool tvoe = ui->tvoeModeCheckBox->isChecked();
+    ui->tvoeStripSignsCheckBox->setVisible(tvoe);
+
+    ui->convertAudioCheckBox->setEnabled(!tvoe);
+    ui->convertAudioFormatComboBox->setEnabled(!tvoe);
+    ui->includeOriginalAudioCheckBox->setEnabled(!tvoe);
+    ui->originalAudioPathEdit->setEnabled(!tvoe);
+    ui->browseOriginalAudio->setEnabled(!tvoe);
+    ui->selectAudioFromVideoButton->setEnabled(!tvoe && m_hasAudioInVideo);
+    ui->includeSignsCheckBox->setEnabled(!tvoe);
+    ui->signsPathEdit->setEnabled(!tvoe);
+    ui->browseSigns->setEnabled(!tvoe);
+    ui->manualChaptersCustomCheckBox->setEnabled(!tvoe);
+    ui->manualChaptersXmlPathRowWidget->setEnabled(!tvoe);
+    ui->fontsGroupBox->setEnabled(!tvoe);
+
+    ui->assembleButton->setText(tvoe ? QStringLiteral("Собрать MKV для TVOЁ") : QStringLiteral("Собрать MKV"));
+
+    const QString current = ui->outputFileNameEdit->text().trimmed();
+    if (current.isEmpty())
+    {
+        return;
+    }
+
+    QString updated = current;
+    static const QRegularExpression tvoePrefixRe(QStringLiteral(R"(^\[DUB\s*x\s*TVO[ЁЕE]\]\s*)"),
+                                                 QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression dubPrefixRe(QStringLiteral(R"(^\[DUB\]\s*)"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    if (tvoe)
+    {
+        if (!tvoePrefixRe.match(current).hasMatch() && dubPrefixRe.match(current).hasMatch())
+        {
+            updated = ManualAssembler::deriveTvoeOutputFileName(current);
+        }
+    }
+    else
+    {
+        if (tvoePrefixRe.match(current).hasMatch())
+        {
+            updated.replace(tvoePrefixRe, QStringLiteral("[DUB] "));
+        }
+    }
+
+    if (updated != current)
+    {
+        const bool wasAuto = (current == m_lastAutoOutputName);
+        ui->outputFileNameEdit->setText(updated);
+        if (wasAuto)
+        {
+            m_lastAutoOutputName = updated;
+        }
+    }
+}
+
 bool ManualAssemblyWidget::browseForFile(QLineEdit* lineEdit, const QString& caption, const QString& filter)
 {
     QSettings settings;
@@ -336,10 +413,14 @@ void ManualAssemblyWidget::updateAutoOutputName(const QString& videoPath)
     {
         return;
     }
-    const QString suggested = ManualAssembler::suggestOutputFileName(videoPath);
+    QString suggested = ManualAssembler::suggestOutputFileName(videoPath);
     if (suggested.isEmpty())
     {
         return;
+    }
+    if (ui->tvoeModeCheckBox->isChecked())
+    {
+        suggested = ManualAssembler::deriveTvoeOutputFileName(suggested);
     }
     const QString current = ui->outputFileNameEdit->text().trimmed();
     if (current.isEmpty() || current == m_lastAutoOutputName)
@@ -415,12 +496,8 @@ void ManualAssemblyWidget::dropEvent(QDropEvent* event)
         }
         else if (audioExts.contains(ext))
         {
-            if (ext == QLatin1String("wav") || ext == QLatin1String("w64"))
-            {
-                ui->russianAudioPathEdit->setText(path);
-                ui->includeRussianAudioCheckBox->setChecked(true);
-            }
-            else if (ui->russianAudioPathEdit->text().trimmed().isEmpty())
+            if (ext == QLatin1String("wav") || ext == QLatin1String("w64") ||
+                ui->russianAudioPathEdit->text().trimmed().isEmpty())
             {
                 ui->russianAudioPathEdit->setText(path);
                 ui->includeRussianAudioCheckBox->setChecked(true);
@@ -434,20 +511,16 @@ void ManualAssemblyWidget::dropEvent(QDropEvent* event)
         else if (subExts.contains(ext))
         {
             const QString fileNameLower = fi.fileName().toLower();
-            if (fileNameLower.contains(QLatin1String("sign")) || fileNameLower.contains(QString::fromUtf8("надпис")))
+            if (fileNameLower.contains(QLatin1String("sign")) || fileNameLower.contains(QString::fromUtf8("надпис")) ||
+                !ui->subtitlesPathEdit->text().trimmed().isEmpty())
             {
                 ui->signsPathEdit->setText(path);
                 ui->includeSignsCheckBox->setChecked(true);
-            }
-            else if (ui->subtitlesPathEdit->text().trimmed().isEmpty())
-            {
-                ui->subtitlesPathEdit->setText(path);
-                ui->includeSubtitlesCheckBox->setChecked(true);
             }
             else
             {
-                ui->signsPathEdit->setText(path);
-                ui->includeSignsCheckBox->setChecked(true);
+                ui->subtitlesPathEdit->setText(path);
+                ui->includeSubtitlesCheckBox->setChecked(true);
             }
         }
         else if (ext == QLatin1String("xml"))
@@ -606,6 +679,8 @@ QVariantMap ManualAssemblyWidget::getParameters() const
 {
     QVariantMap params;
     params["isManualMode"] = true;
+    const bool tvoeMode = ui->tvoeModeCheckBox->isChecked();
+    params[QStringLiteral("tvoeMode")] = tvoeMode;
 
     if (ui->includeVideoCheckBox->isChecked())
     {
@@ -617,7 +692,7 @@ QVariantMap ManualAssemblyWidget::getParameters() const
         }
     }
 
-    if (ui->includeOriginalAudioCheckBox->isChecked())
+    if (!tvoeMode && ui->includeOriginalAudioCheckBox->isChecked())
     {
         const QString separateAudio = ui->originalAudioPathEdit->text().trimmed();
         if (!separateAudio.isEmpty())
@@ -652,7 +727,7 @@ QVariantMap ManualAssemblyWidget::getParameters() const
             params["subtitlesPath"] = subs;
         }
     }
-    if (ui->includeSignsCheckBox->isChecked())
+    if (!tvoeMode && ui->includeSignsCheckBox->isChecked())
     {
         const QString signs = ui->signsPathEdit->text().trimmed();
         if (!signs.isEmpty())
@@ -662,17 +737,26 @@ QVariantMap ManualAssemblyWidget::getParameters() const
     }
 
     params["normalizeAudio"] = ui->normalizeAudioCheckBox->isChecked();
-    params["convertAudio"] = ui->convertAudioCheckBox->isChecked();
+    params["convertAudio"] = tvoeMode ? false : ui->convertAudioCheckBox->isChecked();
 
-    const bool useCustomChapters =
-        ui->manualChaptersCustomCheckBox->isVisible() && ui->manualChaptersCustomCheckBox->isChecked();
-    params["useCustomChaptersXml"] = useCustomChapters;
-    if (useCustomChapters)
+    if (tvoeMode)
     {
-        const QString chaptersPath = ui->chaptersXmlPathManualAssemblyEdit->text().trimmed();
-        if (!chaptersPath.isEmpty())
+        params["useCustomChaptersXml"] = false;
+        params[QStringLiteral("tvoeStripSigns")] = ui->tvoeStripSignsCheckBox->isChecked();
+        params[QStringLiteral("tvoeSignStyles")] = m_tvoeSelectedSignStyles;
+    }
+    else
+    {
+        const bool useCustomChapters =
+            ui->manualChaptersCustomCheckBox->isVisible() && ui->manualChaptersCustomCheckBox->isChecked();
+        params["useCustomChaptersXml"] = useCustomChapters;
+        if (useCustomChapters)
         {
-            params["chaptersXmlPath"] = chaptersPath;
+            const QString chaptersPath = ui->chaptersXmlPathManualAssemblyEdit->text().trimmed();
+            if (!chaptersPath.isEmpty())
+            {
+                params["chaptersXmlPath"] = chaptersPath;
+            }
         }
     }
 
@@ -706,18 +790,25 @@ QVariantMap ManualAssemblyWidget::getParameters() const
     {
         outputName += ".mkv";
     }
+    if (tvoeMode && !outputName.isEmpty())
+    {
+        outputName = ManualAssembler::deriveTvoeOutputFileName(outputName);
+    }
     params["outputName"] = outputName;
 
-    QStringList fontPaths;
-    for (int i = 0; i < ui->fontsListWidget->count(); ++i)
+    if (!tvoeMode)
     {
-        QString path = ui->fontsListWidget->item(i)->data(Qt::UserRole).toString();
-        if (!path.isEmpty())
+        QStringList fontPaths;
+        for (int i = 0; i < ui->fontsListWidget->count(); ++i)
         {
-            fontPaths.append(path);
+            QString path = ui->fontsListWidget->item(i)->data(Qt::UserRole).toString();
+            if (!path.isEmpty())
+            {
+                fontPaths.append(path);
+            }
         }
+        params["fontPaths"] = fontPaths;
     }
-    params["fontPaths"] = fontPaths;
 
     params["studio"] = ui->studioEdit->text().trimmed();
     params["language"] = ui->languageEdit->text().trimmed();
@@ -751,7 +842,8 @@ void ManualAssemblyWidget::on_assembleButton_clicked()
         return;
     }
 
-    if (ui->includeOriginalAudioCheckBox->isChecked() && ui->originalAudioPathEdit->text().trimmed().isEmpty())
+    const bool tvoe = ui->tvoeModeCheckBox->isChecked();
+    if (!tvoe && ui->includeOriginalAudioCheckBox->isChecked() && ui->originalAudioPathEdit->text().trimmed().isEmpty())
     {
         if (m_videoAudioTracks.size() > 1 && m_selectedVideoAudioTrackId < 0)
         {
@@ -762,6 +854,41 @@ void ManualAssemblyWidget::on_assembleButton_clicked()
                 {
                     return;
                 }
+            }
+        }
+    }
+
+    m_tvoeSelectedSignStyles.clear();
+    if (tvoe)
+    {
+        if (ui->includeRussianAudioCheckBox->isChecked())
+        {
+            const QString rusPath = ui->russianAudioPathEdit->text().trimmed();
+            if (!rusPath.isEmpty())
+            {
+                const QString ext = QFileInfo(rusPath).suffix().toLower();
+                if (ext != QLatin1String("wav") && ext != QLatin1String("w64") && ext != QLatin1String("flac"))
+                {
+                    QMessageBox::warning(this, "Режим TVOЁ", "Для TVOЁ требуется несжатое аудио (WAV/W64 или FLAC).");
+                    return;
+                }
+            }
+        }
+
+        if (ui->tvoeStripSignsCheckBox->isChecked() && ui->includeSubtitlesCheckBox->isChecked())
+        {
+            const QString subsPath = ui->subtitlesPathEdit->text().trimmed();
+            if (!subsPath.isEmpty() && QFileInfo::exists(subsPath) &&
+                (subsPath.endsWith(QLatin1String(".ass"), Qt::CaseInsensitive) ||
+                 subsPath.endsWith(QLatin1String(".ssa"), Qt::CaseInsensitive)))
+            {
+                StyleSelectorDialog dialog(this);
+                dialog.analyzeFile(subsPath);
+                if (dialog.exec() != QDialog::Accepted)
+                {
+                    return;
+                }
+                m_tvoeSelectedSignStyles = dialog.getSelectedStyles();
             }
         }
     }
@@ -783,27 +910,31 @@ void ManualAssemblyWidget::on_assembleButton_clicked()
     QSettings settings;
     settings.setValue("ui/lastSubAuthor", ui->subAuthorComboBox->currentText().trimmed());
 
-    bool fontsMissing = false;
-    for (int i = 0; i < ui->fontsListWidget->count(); ++i)
+    if (!tvoe)
     {
-        QListWidgetItem* item = ui->fontsListWidget->item(i);
-        if (item->foreground().color() == Qt::red)
+        bool fontsMissing = false;
+        for (int i = 0; i < ui->fontsListWidget->count(); ++i)
         {
-            fontsMissing = true;
-            break;
+            QListWidgetItem* item = ui->fontsListWidget->item(i);
+            if (item->foreground().color() == Qt::red)
+            {
+                fontsMissing = true;
+                break;
+            }
         }
-    }
 
-    if (fontsMissing)
-    {
-        auto reply = QMessageBox::question(this, "Отсутствуют шрифты",
-                                           "Некоторые шрифты не были найдены в системе (отмечены красным). Субтитры "
-                                           "могут отображаться некорректно.\n\n"
-                                           "Вы уверены, что хотите продолжить сборку?",
-                                           QMessageBox::Yes | QMessageBox::No);
-        if (reply == QMessageBox::No)
+        if (fontsMissing)
         {
-            return;
+            auto reply =
+                QMessageBox::question(this, "Отсутствуют шрифты",
+                                      "Некоторые шрифты не были найдены в системе (отмечены красным). Субтитры "
+                                      "могут отображаться некорректно.\n\n"
+                                      "Вы уверены, что хотите продолжить сборку?",
+                                      QMessageBox::Yes | QMessageBox::No);
+            if (reply == QMessageBox::No)
+            {
+                return;
+            }
         }
     }
 
