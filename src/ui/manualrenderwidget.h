@@ -21,6 +21,7 @@ public:
     QVariantMap getParameters() const;
     QString getCurrentPresetName() const;
     QString chapterTimingSourcePath() const;
+    bool isReencodeAudioAac() const;
 
 public slots:
     void updateRenderPresets();

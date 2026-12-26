@@ -9,6 +9,7 @@
 #include <QFileDialog>
 #include <QMimeData>
 #include <QRegularExpression>
+#include <cmath>
 
 ManualExtractionWidget::ManualExtractionWidget(QWidget* parent)
     : QWidget(parent), ui(new Ui::ManualExtractionWidget), m_processManager(new ProcessManager(this))
@@ -96,8 +97,13 @@ void ManualExtractionWidget::dropEvent(QDropEvent* event)
         return;
     }
 
-    const QUrl url = event->mimeData()->urls().first();
-    scanFile(url.toLocalFile());
+    const QList<QUrl> urls = event->mimeData()->urls();
+    if (urls.isEmpty())
+    {
+        return;
+    }
+    event->acceptProposedAction();
+    scanFile(urls.first().toLocalFile());
 }
 
 // --- Основная логика ---
@@ -297,7 +303,9 @@ void ManualExtractionWidget::populateTracksTree(const MediaProbeResult& result)
         item->setData(2, Qt::UserRole, att.fileName);
 
         // Авто-выбор шрифтов, если это шрифт
-        if ((att.contentType.contains("font") || att.fileName.endsWith(".ttf") || att.fileName.endsWith(".otf")) &&
+        const QString lowerName = att.fileName.toLower();
+        if ((att.contentType.contains("font", Qt::CaseInsensitive) || lowerName.endsWith(".ttf") ||
+             lowerName.endsWith(".otf") || lowerName.endsWith(".ttc")) &&
             ui->extractFontsCheckBox->isChecked())
         {
             item->setCheckState(0, Qt::Checked);
@@ -390,7 +398,12 @@ void ManualExtractionWidget::onExtractClicked()
             {
                 if (isMkv)
                 {
-                    QString fileName = (*it)->data(2, Qt::UserRole).toString();
+                    const QString rawFileName = (*it)->data(2, Qt::UserRole).toString();
+                    const QString fileName = QFileInfo(rawFileName).fileName();
+                    if (fileName.isEmpty())
+                    {
+                        continue;
+                    }
                     QString fontsDir = QDir(sourceDir).filePath("attached_fonts");
                     QDir().mkpath(fontsDir);
                     QString outPath = QDir(fontsDir).filePath(fileName);
@@ -631,7 +644,7 @@ void ManualExtractionWidget::onProcessStdErr(const QString& output)
             double subSec = 0.0;
             if (!frac.isEmpty())
             {
-                subSec = frac.toDouble() / ((frac.length() >= 3) ? 1000.0 : 100.0);
+                subSec = frac.toDouble() / std::pow(10.0, static_cast<double>(frac.length()));
             }
             const double currentSec =
                 static_cast<double>(h) * 3600.0 + static_cast<double>(m) * 60.0 + static_cast<double>(s) + subSec;

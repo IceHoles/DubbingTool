@@ -33,29 +33,47 @@ void StyleSelectorDialog::analyzeFile(const QString& filePath)
 
     QTextStream in(&file);
     in.setEncoding(QStringConverter::Utf8);
+    bool inStyles = false;
     bool inEvents = false;
     while (!in.atEnd())
     {
-        QString line = in.readLine();
-        if (line.startsWith("[Events]"))
+        const QString line = in.readLine();
+        const QString trimmed = line.trimmed();
+        if (trimmed == QLatin1String("[V4+ Styles]"))
         {
+            inStyles = true;
+            inEvents = false;
+            continue;
+        }
+        if (trimmed == QLatin1String("[Events]"))
+        {
+            inStyles = false;
             inEvents = true;
             continue;
         }
-        if (!inEvents)
-            continue;
-        if (line.startsWith("[Fonts]") || line.startsWith("[Graphics]"))
-            break; // Дальше нет смысла искать
-
-        if (line.startsWith("Style:"))
+        if (trimmed.startsWith(QLatin1String("[Fonts]")) || trimmed.startsWith(QLatin1String("[Graphics]")))
         {
-            QStringList parts = line.split(QChar(','), Qt::SkipEmptyParts);
-            if (!parts.isEmpty())
+            break; // Дальше нет смысла искать
+        }
+        if (trimmed.startsWith(QLatin1Char('[')))
+        {
+            inStyles = false;
+            inEvents = false;
+            continue;
+        }
+
+        if (inStyles && line.startsWith(QLatin1String("Style:")))
+        {
+            const qsizetype commaPos = line.indexOf(QLatin1Char(','));
+            const QString head = (commaPos >= 0) ? line.left(commaPos) : line;
+            const qsizetype colonPos = head.indexOf(QLatin1Char(':'));
+            const QString styleName = (colonPos >= 0 ? head.mid(colonPos + 1) : head).trimmed();
+            if (!styleName.isEmpty())
             {
-                foundStyles.insert(parts[0].split(':').last().trimmed());
+                foundStyles.insert(styleName);
             }
         }
-        else if (line.startsWith("Dialogue:"))
+        else if (inEvents && line.startsWith(QLatin1String("Dialogue:")))
         {
             QStringList parts = line.split(QChar(','), Qt::KeepEmptyParts);
             if (parts.size() > 4)
@@ -89,21 +107,20 @@ void StyleSelectorDialog::analyzeFile(const QString& filePath)
 QStringList StyleSelectorDialog::getSelectedStyles() const
 {
     QStringList selected;
-    for (int i = 0; i < ui->stylesListWidget->count(); ++i)
+    QSet<QString> seen;
+    auto collect = [&](QListWidget* list)
     {
-        QListWidgetItem* item = ui->stylesListWidget->item(i);
-        if (item->checkState() == Qt::Checked)
+        for (int i = 0; i < list->count(); ++i)
         {
-            selected.append(item->text());
+            QListWidgetItem* item = list->item(i);
+            if (item && item->checkState() == Qt::Checked && !seen.contains(item->text()))
+            {
+                seen.insert(item->text());
+                selected.append(item->text());
+            }
         }
-    }
-    for (int i = 0; i < ui->actorsListWidget->count(); ++i)
-    {
-        QListWidgetItem* item = ui->actorsListWidget->item(i);
-        if (item->checkState() == Qt::Checked)
-        {
-            selected.append(item->text());
-        }
-    }
+    };
+    collect(ui->stylesListWidget);
+    collect(ui->actorsListWidget);
     return selected;
 }

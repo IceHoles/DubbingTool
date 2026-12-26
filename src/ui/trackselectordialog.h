@@ -30,10 +30,15 @@ public:
 
     int getSelectedTrackId() const;
     void setSelectedTrackId(int trackId);
+    bool wasDeclined() const
+    {
+        return m_declined;
+    }
 
 private:
     Ui::TrackSelectorDialog* ui;
     QList<AudioTrackInfo> m_tracks;
+    bool m_declined = false;
 };
 
 #endif // TRACKSELECTORDIALOG_H

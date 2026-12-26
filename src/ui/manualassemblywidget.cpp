@@ -107,12 +107,17 @@ void ManualAssemblyWidget::probeVideoAudioTracks(const QString& videoPath, bool 
 {
     if (videoPath.isEmpty() || !QFileInfo::exists(videoPath))
     {
+        if (m_mediaProbe)
+        {
+            m_mediaProbe->cancel();
+        }
         m_lastProbedVideoPath.clear();
         m_videoAudioTracks.clear();
         m_selectedVideoTrackId = -1;
         m_selectedVideoAudioTrackId = -1;
         m_hasAudioInVideo = false;
         m_isProbingVideo = false;
+        m_notifyIfNoAudio = false;
         ui->selectAudioFromVideoButton->setEnabled(false);
         ui->originalAudioPathEdit->setPlaceholderText(QString());
         return;
@@ -136,6 +141,7 @@ void ManualAssemblyWidget::probeVideoAudioTracks(const QString& videoPath, bool 
     if (ext != "mp4" && ext != "mkv" && ext != "m4v" && ext != "mov" && ext != "ts")
     {
         m_isProbingVideo = false;
+        m_notifyIfNoAudio = false;
         ui->selectAudioFromVideoButton->setEnabled(false);
         ui->originalAudioPathEdit->setPlaceholderText(QString());
         return;
@@ -145,6 +151,7 @@ void ManualAssemblyWidget::probeVideoAudioTracks(const QString& videoPath, bool 
     if (mkvmergeExe.isEmpty() || !QFileInfo::exists(mkvmergeExe))
     {
         m_isProbingVideo = false;
+        m_notifyIfNoAudio = false;
         ui->originalAudioPathEdit->setPlaceholderText(QString());
         return;
     }
@@ -240,11 +247,12 @@ void ManualAssemblyWidget::onMediaProbeFinished(const QString& filePath, const M
     }
 }
 
-bool ManualAssemblyWidget::promptUserForAudioTrack(const QList<MediaTrackInfo>& tracks)
+ManualAssemblyWidget::AudioPromptResult
+ManualAssemblyWidget::promptUserForAudioTrack(const QList<MediaTrackInfo>& tracks)
 {
     if (tracks.isEmpty())
     {
-        return false;
+        return AudioPromptResult::Cancelled;
     }
 
     QList<AudioTrackInfo> dialogTracks;
@@ -284,15 +292,16 @@ bool ManualAssemblyWidget::promptUserForAudioTrack(const QList<MediaTrackInfo>& 
                 break;
             }
         }
-        return true;
+        return AudioPromptResult::Selected;
     }
-    else
+    if (dialog.wasDeclined())
     {
         m_selectedVideoAudioTrackId = -1;
         ui->includeOriginalAudioCheckBox->setChecked(false);
         ui->originalAudioPathEdit->setPlaceholderText("Звук из видео отключён; укажите отдельный файл");
-        return false;
+        return AudioPromptResult::Declined;
     }
+    return AudioPromptResult::Cancelled;
 }
 
 void ManualAssemblyWidget::on_selectAudioFromVideoButton_clicked()
@@ -459,12 +468,17 @@ void ManualAssemblyWidget::dragEnterEvent(QDragEnterEvent* event)
 
 void ManualAssemblyWidget::dropEvent(QDropEvent* event)
 {
+    if (!ui->assembleButton->isEnabled())
+    {
+        return;
+    }
     const QList<QUrl> urls = event->mimeData()->urls();
     if (urls.isEmpty())
     {
         return;
     }
 
+    const bool tvoeMode = ui->tvoeModeCheckBox->isChecked();
     const QSet<QString> videoExts = {QStringLiteral("mp4"),  QStringLiteral("mkv"), QStringLiteral("m4v"),
                                      QStringLiteral("mov"),  QStringLiteral("ts"),  QStringLiteral("h264"),
                                      QStringLiteral("h265"), QStringLiteral("avc"), QStringLiteral("hevc")};
@@ -496,7 +510,7 @@ void ManualAssemblyWidget::dropEvent(QDropEvent* event)
         }
         else if (audioExts.contains(ext))
         {
-            if (ext == QLatin1String("wav") || ext == QLatin1String("w64") ||
+            if (tvoeMode || ext == QLatin1String("wav") || ext == QLatin1String("w64") ||
                 ui->russianAudioPathEdit->text().trimmed().isEmpty())
             {
                 ui->russianAudioPathEdit->setText(path);
@@ -510,42 +524,56 @@ void ManualAssemblyWidget::dropEvent(QDropEvent* event)
         }
         else if (subExts.contains(ext))
         {
-            const QString fileNameLower = fi.fileName().toLower();
-            if (fileNameLower.contains(QLatin1String("sign")) || fileNameLower.contains(QString::fromUtf8("надпис")) ||
-                !ui->subtitlesPathEdit->text().trimmed().isEmpty())
-            {
-                ui->signsPathEdit->setText(path);
-                ui->includeSignsCheckBox->setChecked(true);
-            }
-            else
+            if (tvoeMode)
             {
                 ui->subtitlesPathEdit->setText(path);
                 ui->includeSubtitlesCheckBox->setChecked(true);
             }
+            else
+            {
+                const QString fileNameLower = fi.fileName().toLower();
+                if (fileNameLower.contains(QLatin1String("sign")) ||
+                    fileNameLower.contains(QString::fromUtf8("надпис")))
+                {
+                    ui->signsPathEdit->setText(path);
+                    ui->includeSignsCheckBox->setChecked(true);
+                }
+                else
+                {
+                    ui->subtitlesPathEdit->setText(path);
+                    ui->includeSubtitlesCheckBox->setChecked(true);
+                }
+            }
         }
         else if (ext == QLatin1String("xml"))
         {
-            ui->chaptersXmlPathManualAssemblyEdit->setText(path);
-            ui->manualChaptersCustomCheckBox->setChecked(true);
-            updateChaptersUiVisibility();
+            if (!tvoeMode)
+            {
+                ui->chaptersXmlPathManualAssemblyEdit->setText(path);
+                ui->manualChaptersCustomCheckBox->setChecked(true);
+                updateChaptersUiVisibility();
+            }
         }
         else if (fontExts.contains(ext))
         {
-            bool alreadyExists = false;
-            for (int i = 0; i < ui->fontsListWidget->count(); ++i)
+            if (!tvoeMode)
             {
-                if (ui->fontsListWidget->item(i)->data(Qt::UserRole).toString() == path)
+                bool alreadyExists = false;
+                for (int i = 0; i < ui->fontsListWidget->count(); ++i)
                 {
-                    alreadyExists = true;
-                    break;
+                    if (ui->fontsListWidget->item(i)->data(Qt::UserRole).toString() == path)
+                    {
+                        alreadyExists = true;
+                        break;
+                    }
                 }
-            }
-            if (!alreadyExists)
-            {
-                auto* item = new QListWidgetItem(fi.fileName() + tr(" - добавлен вручную"), ui->fontsListWidget);
-                item->setForeground(Qt::magenta);
-                item->setData(Qt::UserRole, path);
-                item->setToolTip(path);
+                if (!alreadyExists)
+                {
+                    auto* item = new QListWidgetItem(fi.fileName() + tr(" - добавлен вручную"), ui->fontsListWidget);
+                    item->setForeground(Qt::magenta);
+                    item->setData(Qt::UserRole, path);
+                    item->setToolTip(path);
+                }
             }
         }
     }
@@ -847,13 +875,10 @@ void ManualAssemblyWidget::on_assembleButton_clicked()
     {
         if (m_videoAudioTracks.size() > 1 && m_selectedVideoAudioTrackId < 0)
         {
-            if (!promptUserForAudioTrack(m_videoAudioTracks))
+            const AudioPromptResult promptRes = promptUserForAudioTrack(m_videoAudioTracks);
+            if (promptRes == AudioPromptResult::Cancelled)
             {
-                // Если пользователь нажал "Не использовать звук из видео", чекбокс снялся — продолжаем сборку.
-                if (ui->includeOriginalAudioCheckBox->isChecked())
-                {
-                    return;
-                }
+                return;
             }
         }
     }

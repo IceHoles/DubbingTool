@@ -55,7 +55,13 @@ private:
     void updateTvoeUiState();
     void updateAutoOutputName(const QString& videoPath);
     void probeVideoAudioTracks(const QString& videoPath, bool autoPrompt = false);
-    bool promptUserForAudioTrack(const QList<MediaTrackInfo>& tracks);
+    enum class AudioPromptResult
+    {
+        Selected,
+        Declined,
+        Cancelled
+    };
+    AudioPromptResult promptUserForAudioTrack(const QList<MediaTrackInfo>& tracks);
 
     FontFinder* m_fontFinder;
     MediaProbe* m_mediaProbe = nullptr;

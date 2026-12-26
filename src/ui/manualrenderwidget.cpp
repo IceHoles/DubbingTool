@@ -60,8 +60,20 @@ ManualRenderWidget::ManualRenderWidget(QWidget* parent) : QWidget(parent), ui(ne
                 else
                 {
                     ui->subtitleTrackComboBox->addItem("Ошибка анализа файла");
+                    ui->internalSubsRadio->setEnabled(false);
+                    ui->externalSubsRadio->setChecked(true);
                 }
                 updateHardsubOptions();
+            });
+
+    connect(ui->inputMkvPathEdit, &QLineEdit::editingFinished, this,
+            [this]()
+            {
+                const QString path = ui->inputMkvPathEdit->text().trimmed();
+                if (!path.isEmpty() && QFileInfo::exists(path))
+                {
+                    analyzeMkvForSubtitles(path);
+                }
             });
 
     updateRenderPresets();
@@ -179,6 +191,10 @@ void ManualRenderWidget::setInputVideoPath(const QString& path)
 
 void ManualRenderWidget::dragEnterEvent(QDragEnterEvent* event)
 {
+    if (!ui->renderButton->isEnabled())
+    {
+        return;
+    }
     if (event->mimeData()->hasUrls())
     {
         static const QSet<QString> supportedExts = {QStringLiteral("mkv"), QStringLiteral("mp4"), QStringLiteral("ass"),
@@ -201,6 +217,10 @@ void ManualRenderWidget::dragEnterEvent(QDragEnterEvent* event)
 
 void ManualRenderWidget::dropEvent(QDropEvent* event)
 {
+    if (!ui->renderButton->isEnabled())
+    {
+        return;
+    }
     const QList<QUrl> urls = event->mimeData()->urls();
     for (const QUrl& url : urls)
     {
@@ -270,13 +290,13 @@ void ManualRenderWidget::on_browseOutputButton_clicked()
 
 void ManualRenderWidget::on_renderButton_clicked()
 {
-    if (ui->inputMkvPathEdit->text().isEmpty() || ui->outputMp4PathEdit->text().isEmpty())
+    if (ui->inputMkvPathEdit->text().trimmed().isEmpty() || ui->outputMp4PathEdit->text().trimmed().isEmpty())
     {
         QMessageBox::warning(this, "Ошибка", "Необходимо указать входной и выходной файлы.");
         return;
     }
     if (ui->hardsubCheckBox->isChecked() && ui->externalSubsRadio->isChecked() &&
-        ui->externalSubsPathEdit->text().isEmpty())
+        ui->externalSubsPathEdit->text().trimmed().isEmpty())
     {
         QMessageBox::warning(this, "Ошибка", "Выбран режим с внешним файлом субтитров, но путь не указан.");
         return;
@@ -297,6 +317,11 @@ void ManualRenderWidget::setRendering(bool rendering)
 QString ManualRenderWidget::getCurrentPresetName() const
 {
     return ui->renderPresetComboBox->currentText();
+}
+
+bool ManualRenderWidget::isReencodeAudioAac() const
+{
+    return ui->reencodeAudioAac256CheckBox->isChecked();
 }
 
 QString ManualRenderWidget::chapterTimingSourcePath() const
@@ -331,7 +356,7 @@ void ManualRenderWidget::updateHardsubOptions()
 
     if (hardsubEnabled)
     {
-        ui->subtitleTrackComboBox->setEnabled(ui->internalSubsRadio->isChecked());
+        ui->subtitleTrackComboBox->setEnabled(ui->internalSubsRadio->isEnabled() && ui->internalSubsRadio->isChecked());
         ui->externalSubsPathEdit->setEnabled(ui->externalSubsRadio->isChecked());
         ui->browseExternalSubsButton->setEnabled(ui->externalSubsRadio->isChecked());
     }
@@ -340,8 +365,8 @@ void ManualRenderWidget::updateHardsubOptions()
 QVariantMap ManualRenderWidget::getParameters() const
 {
     QVariantMap params;
-    params["inputMkv"] = ui->inputMkvPathEdit->text();
-    params["outputMp4"] = ui->outputMp4PathEdit->text();
+    params["inputMkv"] = ui->inputMkvPathEdit->text().trimmed();
+    params["outputMp4"] = ui->outputMp4PathEdit->text().trimmed();
     params["renderPresetName"] = ui->renderPresetComboBox->currentText();
 
     bool useHardsub = ui->hardsubCheckBox->isChecked();
@@ -361,7 +386,7 @@ QVariantMap ManualRenderWidget::getParameters() const
         else
         {
             params["hardsubMode"] = "external";
-            params["externalSubsPath"] = ui->externalSubsPathEdit->text();
+            params["externalSubsPath"] = ui->externalSubsPathEdit->text().trimmed();
         }
     }
 

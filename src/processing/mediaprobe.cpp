@@ -30,11 +30,21 @@ MediaProbeResult MediaProbe::parseMkvMergeJson(const QByteArray& json)
     }
 
     const QJsonObject root = doc.object();
-    result.ok = true;
-
+    if (root.contains(QStringLiteral("errors")))
+    {
+        const QJsonArray errs = root[QStringLiteral("errors")].toArray();
+        if (!errs.isEmpty())
+        {
+            return result;
+        }
+    }
     if (root.contains(QStringLiteral("container")))
     {
         const QJsonObject container = root[QStringLiteral("container")].toObject();
+        if (container.contains(QStringLiteral("recognized")) && !container[QStringLiteral("recognized")].toBool(true))
+        {
+            return result;
+        }
         if (container.contains(QStringLiteral("properties")))
         {
             const QJsonObject props = container[QStringLiteral("properties")].toObject();
@@ -44,6 +54,7 @@ MediaProbeResult MediaProbe::parseMkvMergeJson(const QByteArray& json)
             }
         }
     }
+    result.ok = true;
 
     int videoCounter = 0;
     int audioCounter = 0;

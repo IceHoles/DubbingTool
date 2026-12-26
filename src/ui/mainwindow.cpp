@@ -1112,6 +1112,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
     AppSettings::instance().save();
     settings.setValue("manualRender/lastUsedPreset", m_manualRenderWidget->getCurrentPresetName());
+    settings.setValue(QStringLiteral("manualRender/reencodeAudioAac"), m_manualRenderWidget->isReencodeAudioAac());
     if (m_manualExtractionWidget && m_manualExtractionWidget->isExtracting())
     {
         m_manualExtractionWidget->cancel();

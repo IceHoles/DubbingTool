@@ -180,7 +180,8 @@ bool AssProcessor::processFromTwoSources(const QString& subsInputPath, const QSt
             QStringList parts = line.split(',');
             if (parts.size() < 5)
                 continue;
-            if (!t.signStyles.contains(parts[3].trimmed()) && !t.signStyles.contains(parts[4].trimmed()))
+            if (!t.signStyles.contains(parts[3].trimmed(), Qt::CaseInsensitive) &&
+                !t.signStyles.contains(parts[4].trimmed(), Qt::CaseInsensitive))
             {
                 fullSubsEvents.append(line);
             }
@@ -195,13 +196,29 @@ bool AssProcessor::processFromTwoSources(const QString& subsInputPath, const QSt
     QTextStream inSigns(&signsFile);
     inSigns.setEncoding(QStringConverter::Utf8);
     QStringList signsOnlyEvents;
+    QStringList signsStyles;
+    bool signsInStyles = false;
     inEvents = false;
     while (!inSigns.atEnd())
     {
-        QString line = inSigns.readLine();
+        const QString line = inSigns.readLine();
+        const QString trimmed = line.trimmed();
         if (line.startsWith("PlayResX:"))
             playResXSigns = line.split(':').last().trimmed().toInt();
-        if (line.trimmed() == "[Events]")
+        if (trimmed == QLatin1String("[V4+ Styles]"))
+        {
+            signsInStyles = true;
+            continue;
+        }
+        if (trimmed.startsWith(QLatin1Char('[')))
+        {
+            signsInStyles = false;
+        }
+        if (signsInStyles && line.startsWith(QLatin1String("Style:")))
+        {
+            signsStyles.append(line);
+        }
+        if (trimmed == "[Events]")
             inEvents = true;
         if (inEvents && line.startsWith("Dialogue:"))
         {
@@ -211,6 +228,37 @@ bool AssProcessor::processFromTwoSources(const QString& subsInputPath, const QSt
     }
     signsFile.close();
 
+    // Слияние отсутствующих стилей из надписей в общий заголовок [V4+ Styles]
+    if (!signsStyles.isEmpty())
+    {
+        qsizetype insertPos = -1;
+        bool inHeaderStyles = false;
+        for (qsizetype i = 0; i < headers.size(); ++i)
+        {
+            const QString tLine = headers.at(i).trimmed();
+            if (tLine == QLatin1String("[V4+ Styles]"))
+            {
+                inHeaderStyles = true;
+                continue;
+            }
+            if (inHeaderStyles && tLine.startsWith(QLatin1Char('[')))
+            {
+                insertPos = i;
+                break;
+            }
+        }
+        if (insertPos >= 0)
+        {
+            for (const QString& stLine : std::as_const(signsStyles))
+            {
+                if (!headers.contains(stLine))
+                {
+                    headers.insert(insertPos++, stLine);
+                }
+            }
+        }
+    }
+
     if (playResX != playResXSigns)
         emit logMessage(QString("PlayResX из субтитров и надписей не совпадают, отображение надписей может быть "
                                 "некорректным: Субтитры %1 px, надписи %2 px ")
@@ -219,10 +267,9 @@ bool AssProcessor::processFromTwoSources(const QString& subsInputPath, const QSt
                         LogCategory::APP);
 
     // 3. Записываем файлы
-    writeAssFile(outputPathBase + "_full.ass", headers + fullSubsEvents);
-    writeAssFile(outputPathBase + "_signs.ass", headers + signsOnlyEvents);
-
-    return true;
+    const bool okFull = writeAssFile(outputPathBase + "_full.ass", headers + fullSubsEvents);
+    const bool okSigns = writeAssFile(outputPathBase + "_signs.ass", headers + signsOnlyEvents);
+    return okFull && okSigns;
 }
 
 QString AssProcessor::convertAssTagsToSrt(const QString& assText)
@@ -230,8 +277,8 @@ QString AssProcessor::convertAssTagsToSrt(const QString& assText)
     QString result;
     QString text = assText;
 
-    // Regex для поиска всех блоков с тегами
-    QRegularExpression tagBlockRegex(R"(\{[^\}]+\})");
+    // Regex для поиска всех блоков с тегами (включая пустые {})
+    static const QRegularExpression tagBlockRegex(QStringLiteral(R"(\{[^}]*\})"));
 
     qsizetype lastPos = 0;
     auto it = tagBlockRegex.globalMatch(text);
@@ -246,9 +293,13 @@ QString AssProcessor::convertAssTagsToSrt(const QString& assText)
         // Обрабатываем содержимое блока тегов
         QString blockContent = match.captured(0);
         blockContent = blockContent.mid(1, blockContent.length() - 2); // убираем {}
+        if (!blockContent.contains(QLatin1Char('\\')))
+        {
+            continue; // Комментарий или пустой блок без ASS-тегов
+        }
 
         // Блок может содержать несколько тегов, например {\i1\b1\fs30}
-        QStringList tags = blockContent.split('\\', Qt::SkipEmptyParts);
+        const QStringList tags = blockContent.split(QLatin1Char('\\'), Qt::SkipEmptyParts);
 
         for (const QString& tag : tags)
         {
@@ -275,8 +326,9 @@ QString AssProcessor::convertAssTagsToSrt(const QString& assText)
     // Добавляем оставшийся текст после последнего тега
     result.append(text.mid(lastPos));
 
-    // Тег \N обрабатывается отдельно и заменяется на стандартный перенос строки
-    result.replace(QRegularExpression(R"(\\[Nn])"), "\n");
+    // Тег \N обрабатывается отдельно и заменяется на стандартный перенос строки; \h — пробел
+    result.replace(QRegularExpression(QStringLiteral(R"(\\[Nn])")), QStringLiteral("\n"));
+    result.replace(QStringLiteral("\\h"), QStringLiteral(" "));
 
     return result;
 }
@@ -311,7 +363,7 @@ bool AssProcessor::convertToSrt(const QString& inputAssPath, const QString& outp
             inStylesSection = true;
             continue;
         }
-        if (inStylesSection && (line.trimmed().isEmpty() || line.startsWith("[")))
+        if (inStylesSection && line.trimmed().startsWith(QLatin1Char('[')))
         {
             break;
         }
@@ -324,11 +376,14 @@ bool AssProcessor::convertToSrt(const QString& inputAssPath, const QString& outp
             if (parts.size() < 19)
                 continue;
 
-            QString styleName = parts[0].split(':').last().trimmed();
+            const qsizetype colonPos = parts[0].indexOf(QLatin1Char(':'));
+            QString styleName = (colonPos >= 0 ? parts[0].mid(colonPos + 1) : parts[0]).trimmed();
 
             // Теги форматирования (жирный, курсив)
-            bool isItalic = (parts[8].trimmed() == "-1");
-            bool isBold = (parts[7].trimmed() == "-1");
+            const QString boldToken = parts[7].trimmed();
+            const QString italicToken = parts[8].trimmed();
+            bool isBold = (boldToken == QLatin1String("-1") || boldToken == QLatin1String("1"));
+            bool isItalic = (italicToken == QLatin1String("-1") || italicToken == QLatin1String("1"));
             QString formatTags;
             if (isBold)
                 formatTags += "<b>";
@@ -347,9 +402,47 @@ bool AssProcessor::convertToSrt(const QString& inputAssPath, const QString& outp
         }
     }
 
+    auto parseAssTimeToMs = [](const QString& timeStr, QString& outFormatted) -> qint64
+    {
+        outFormatted = QStringLiteral("00:00:00,000");
+        const QStringList parts = timeStr.split(QLatin1Char(':'));
+        if (parts.size() != 3)
+        {
+            return 0;
+        }
+        const int h = parts[0].toInt();
+        const int m = parts[1].toInt();
+        const QStringList secParts = parts[2].split(QLatin1Char('.'));
+        if (secParts.size() != 2)
+        {
+            return 0;
+        }
+        const int s = secParts[0].toInt();
+        QString frac = secParts[1];
+        while (frac.length() < 3)
+        {
+            frac.append(QLatin1Char('0'));
+        }
+        if (frac.length() > 3)
+        {
+            frac = frac.left(3);
+        }
+        const int ms = frac.toInt();
+        outFormatted = QString::asprintf("%02d:%02d:%02d,%03d", h, m, s, ms);
+        return (static_cast<qint64>(h) * 3600 + static_cast<qint64>(m) * 60 + s) * 1000LL + ms;
+    };
+
+    struct SrtCue
+    {
+        qint64 startMs = 0;
+        QString startStr;
+        QString endStr;
+        QString text;
+    };
+    QList<SrtCue> cues;
+
     in.seek(0);
     bool inEvents = false;
-    int lineCounter = 1;
 
     while (!in.atEnd())
     {
@@ -370,7 +463,7 @@ bool AssProcessor::convertToSrt(const QString& inputAssPath, const QString& outp
         QString style = parts[3].trimmed();
         QString actor = parts[4].trimmed();
         if (signStyles.contains(style, Qt::CaseInsensitive) || signStyles.contains(actor, Qt::CaseInsensitive) ||
-            (skipDefaultSignActor && actor == QLatin1String("НАДПИСЬ")))
+            (skipDefaultSignActor && actor.compare(QStringLiteral("НАДПИСЬ"), Qt::CaseInsensitive) == 0))
         {
             continue;
         }
@@ -383,42 +476,13 @@ bool AssProcessor::convertToSrt(const QString& inputAssPath, const QString& outp
         }
 
         // Форматируем время для SRT
-        // ASS: H:MM:SS.cs -> SRT: HH:MM:SS,ms
-        QString startTimeStr = parts[1].trimmed();
-        QStringList st_parts = startTimeStr.split(':');
-        QString srtStartTime = "00:00:00,000";
-        if (st_parts.size() == 3)
-        {
-            int st_h = st_parts[0].toInt();
-            int st_m = st_parts[1].toInt();
-            QStringList st_sec_cs = st_parts[2].split('.');
-            if (st_sec_cs.size() == 2)
-            {
-                int st_s = st_sec_cs[0].toInt();
-                int st_ms = st_sec_cs[1].toInt() * 10; // cs -> ms
-                srtStartTime = QString::asprintf("%02d:%02d:%02d,%03d", st_h, st_m, st_s, st_ms);
-            }
-        }
-
-        // --- Обработка EndTime ---
-        QString endTimeStr = parts[2].trimmed();
-        QStringList et_parts = endTimeStr.split(':');
-        QString srtEndTime = "00:00:00,000";
-        if (et_parts.size() == 3)
-        {
-            int et_h = et_parts[0].toInt();
-            int et_m = et_parts[1].toInt();
-            QStringList et_sec_cs = et_parts[2].split('.');
-            if (et_sec_cs.size() == 2)
-            {
-                int et_s = et_sec_cs[0].toInt();
-                int et_ms = et_sec_cs[1].toInt() * 10; // cs -> ms
-                srtEndTime = QString::asprintf("%02d:%02d:%02d,%03d", et_h, et_m, et_s, et_ms);
-            }
-        }
+        QString srtStartTime;
+        const qint64 startMs = parseAssTimeToMs(parts[1].trimmed(), srtStartTime);
+        QString srtEndTime;
+        parseAssTimeToMs(parts[2].trimmed(), srtEndTime);
 
         // Собираем текст и конвертируем теги
-        QString text = parts.mid(9).join(',');
+        QString text = rawText;
         text = convertAssTagsToSrt(text);
         if (text.trimmed().isEmpty())
         {
@@ -430,24 +494,30 @@ bool AssProcessor::convertToSrt(const QString& inputAssPath, const QString& outp
         if (styleInfo.contains(style))
         {
             const auto& info = styleInfo.value(style);
-            QString openingTags = info.first;   // <b><i>
-            QString alignmentTag = info.second; // {\an8}
+            const QString openingTags = info.first;   // e.g. <b><i>
+            const QString alignmentTag = info.second; // e.g. {\an8}
 
             QString closingTags;
-            if (openingTags.contains("<i>"))
-                closingTags.prepend("</i>");
-            if (openingTags.contains("<b>"))
-                closingTags.prepend("</b>");
+            if (openingTags.contains(QLatin1String("<b>")))
+                closingTags.prepend(QStringLiteral("</b>"));
+            if (openingTags.contains(QLatin1String("<i>")))
+                closingTags.prepend(QStringLiteral("</i>"));
 
             // Собираем финальную строку: Сначала выравнивание, потом теги форматирования
             finalLine = alignmentTag + openingTags + text + closingTags;
         }
 
-        // Записываем блок в SRT
-        out << lineCounter << "\n";
-        out << srtStartTime << " --> " << srtEndTime << "\n";
-        out << finalLine.trimmed() << "\n\n";
+        cues.append({startMs, srtStartTime, srtEndTime, finalLine.trimmed()});
+    }
 
+    std::stable_sort(cues.begin(), cues.end(), [](const SrtCue& a, const SrtCue& b) { return a.startMs < b.startMs; });
+
+    int lineCounter = 1;
+    for (const auto& cue : std::as_const(cues))
+    {
+        out << lineCounter << "\n";
+        out << cue.startStr << " --> " << cue.endStr << "\n";
+        out << cue.text << "\n\n";
         lineCounter++;
     }
 

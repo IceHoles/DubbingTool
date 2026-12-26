@@ -26,6 +26,8 @@ FontFinder::~FontFinder()
 
 bool FontFinder::initDirectWrite()
 {
+    cleanupDirectWrite();
+
     HRESULT hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                      reinterpret_cast<IUnknown**>(&m_dwriteFactory));
 
@@ -35,7 +37,7 @@ bool FontFinder::initDirectWrite()
     }
 
     auto* factory = static_cast<IDWriteFactory*>(m_dwriteFactory);
-    hr = factory->GetSystemFontCollection(reinterpret_cast<IDWriteFontCollection**>(&m_fontCollection), FALSE);
+    hr = factory->GetSystemFontCollection(reinterpret_cast<IDWriteFontCollection**>(&m_fontCollection), TRUE);
 
     return SUCCEEDED(hr) && m_fontCollection != nullptr;
 }
@@ -63,7 +65,7 @@ void FontFinder::findFontsInSubs(const QStringList& subFilesToCheck)
         {
             FontFinderResult result;
 
-            if (m_dwriteFactory == nullptr || m_fontCollection == nullptr)
+            if (!initDirectWrite())
             {
                 emit logMessage("Ошибка: не удалось инициализировать DirectWrite", LogCategory::APP, LogLevel::Error);
                 emit finished(result);
@@ -449,53 +451,45 @@ QString FontFinder::findFontFile(const AssStyleInfo& style, const QStringList& a
 
     QString fontPath;
 
-    for (UINT32 i = 0; i < fileCount && fontPath.isEmpty(); ++i)
+    for (UINT32 i = 0; i < fileCount; ++i)
     {
         IDWriteFontFile* fontFile = fontFiles[i];
         if (fontFile == nullptr)
         {
             continue;
         }
-
-        // Get reference key
-        const void* refKey = nullptr;
-        UINT32 refKeySize = 0;
-        hr = fontFile->GetReferenceKey(&refKey, &refKeySize);
-        if (FAILED(hr))
+        if (fontPath.isEmpty())
         {
-            fontFile->Release();
-            continue;
-        }
-
-        // Get loader
-        ComPtr<IDWriteFontFileLoader> loader;
-        hr = fontFile->GetLoader(&loader);
-        if (FAILED(hr))
-        {
-            fontFile->Release();
-            continue;
-        }
-
-        // Try to cast to local font file loader
-        ComPtr<IDWriteLocalFontFileLoader> localLoader;
-        hr = loader.As(&localLoader);
-        if (SUCCEEDED(hr) && localLoader != nullptr)
-        {
-            // Get path length
-            UINT32 pathLength = 0;
-            hr = localLoader->GetFilePathLengthFromKey(refKey, refKeySize, &pathLength);
-            if (SUCCEEDED(hr) && pathLength > 0)
+            // Get reference key
+            const void* refKey = nullptr;
+            UINT32 refKeySize = 0;
+            if (SUCCEEDED(fontFile->GetReferenceKey(&refKey, &refKeySize)))
             {
-                // Get path
-                std::vector<wchar_t> pathBuffer(pathLength + 1);
-                hr = localLoader->GetFilePathFromKey(refKey, refKeySize, pathBuffer.data(), pathLength + 1);
-                if (SUCCEEDED(hr))
+                // Get loader
+                ComPtr<IDWriteFontFileLoader> loader;
+                if (SUCCEEDED(fontFile->GetLoader(&loader)))
                 {
-                    fontPath = QString::fromWCharArray(pathBuffer.data());
+                    // Try to cast to local font file loader
+                    ComPtr<IDWriteLocalFontFileLoader> localLoader;
+                    if (SUCCEEDED(loader.As(&localLoader)) && localLoader != nullptr)
+                    {
+                        // Get path length
+                        UINT32 pathLength = 0;
+                        if (SUCCEEDED(localLoader->GetFilePathLengthFromKey(refKey, refKeySize, &pathLength)) &&
+                            pathLength > 0)
+                        {
+                            // Get path
+                            std::vector<wchar_t> pathBuffer(pathLength + 1);
+                            if (SUCCEEDED(localLoader->GetFilePathFromKey(refKey, refKeySize, pathBuffer.data(),
+                                                                          pathLength + 1)))
+                            {
+                                fontPath = QString::fromWCharArray(pathBuffer.data());
+                            }
+                        }
+                    }
                 }
             }
         }
-
         fontFile->Release();
     }
 
@@ -520,7 +514,7 @@ QMap<QString, QString> FontFinder::loadAdditionalFonts(const QStringList& dirs) 
         for (const QFileInfo& fileInfo : files)
         {
             // Use filename without extension as family name (rough approximation)
-            QString baseName = fileInfo.baseName().toLower();
+            QString baseName = fileInfo.completeBaseName().toLower();
             // Remove common suffixes like -Bold, -Italic, etc.
             baseName = baseName.replace(
                 QRegularExpression(

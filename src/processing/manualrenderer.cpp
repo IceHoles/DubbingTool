@@ -51,25 +51,21 @@ void applyForcedAacAudioArgs(QStringList& args, const QString& bitrate)
         {
             args[i + 1] = QLatin1String("aac");
         }
-        const int afterCodec = i + 2;
-        if (afterCodec < args.size() &&
-            (args.at(afterCodec) == QLatin1String("-b:a") || args.at(afterCodec) == QLatin1String("-audio_bitrate")))
+    }
+
+    // Overwrite ANY -b:a / -audio_bitrate anywhere in args (not only immediately after -c:a)
+    for (int i = 0; i < args.size(); ++i)
+    {
+        if (args.at(i) == QLatin1String("-b:a") || args.at(i) == QLatin1String("-audio_bitrate"))
         {
-            if (afterCodec + 1 < args.size())
+            if (i + 1 < args.size())
             {
-                bitrateSet = true;
-                args[afterCodec + 1] = bitrate;
+                args[i + 1] = bitrate;
             }
             else
             {
-                bitrateSet = true;
                 args.append(bitrate);
             }
-        }
-        else
-        {
-            args.insert(afterCodec, QLatin1String("-b:a"));
-            args.insert(afterCodec + 1, bitrate);
             bitrateSet = true;
         }
     }
@@ -185,11 +181,14 @@ void ManualRenderer::start()
     {
         QDir().mkpath(baseDir);
     }
+    m_outputBaseDir = baseDir;
     QString baseName = outInfo.completeBaseName();
+    baseName.replace(QLatin1Char('#'), QLatin1Char('_'));
     m_tempVideoMp4 = QDir(baseDir).filePath(baseName + "_temp_video.mp4");
     m_tempAudioM4a = QDir(baseDir).filePath(baseName + "_temp_audio.m4a");
     m_tempChaptersTxt = QDir(baseDir).filePath(baseName + "_temp_chapters.txt");
     m_tempExtractedSubsPath.clear();
+    m_tempFontsDir.clear();
 
     emit logMessage(QStringLiteral("Выходной файл MP4: %1").arg(QDir::toNativeSeparators(m_finalOutputMp4)),
                     LogCategory::APP);
@@ -199,8 +198,21 @@ void ManualRenderer::start()
     QFile::remove(m_tempChaptersTxt);
     QFile::remove(QDir(QFileInfo(m_actualInputMkv).absolutePath()).filePath("manual_chapters_extract.xml"));
 
+    QByteArray jsonData;
+    MediaProbeResult probeResult;
+    if (m_processRunner->executeAndWait(AppSettings::instance().mkvmergePath(), {"-J", m_actualInputMkv}, jsonData))
+    {
+        probeResult = MediaProbe::parseMkvMergeJson(jsonData);
+        if (probeResult.ok && probeResult.durationNs > 0)
+        {
+            m_sourceDurationS = probeResult.durationNs / 1000000000LL;
+        }
+    }
+
     // Если запрошен хардсаб из внутренней дорожки — извлекаем её во временный файл через FFmpeg
-    if (m_params.value("useHardsub").toBool() && m_params.value("hardsubMode").toString() == "internal")
+    const bool useHardsub = m_params.value("useHardsub").toBool();
+    const QString hardsubMode = m_params.value("hardsubMode").toString();
+    if (useHardsub && hardsubMode == QLatin1String("internal"))
     {
         int trackIndex = m_params.value("subtitleTrackIndex").toInt();
         m_tempExtractedSubsPath = QDir(baseDir).filePath("dt_temp_render_subs.ass");
@@ -217,8 +229,68 @@ void ManualRenderer::start()
         {
             emit logMessage("Ошибка: не удалось извлечь субтитры для хардсаба через ffmpeg.", LogCategory::APP,
                             LogLevel::Error);
+            cleanupTempFiles();
             emit finished();
             return;
+        }
+
+        // Извлекаем встроенные шрифты из MKV для корректного рендера libass
+        if (probeResult.ok && !probeResult.attachments.isEmpty())
+        {
+            QStringList attachArgs;
+            for (const auto& att : probeResult.attachments)
+            {
+                const QString safeName = QFileInfo(att.fileName).fileName();
+                const QString ext = QFileInfo(safeName).suffix().toLower();
+                if (att.contentType.contains(QLatin1String("font"), Qt::CaseInsensitive) ||
+                    ext == QLatin1String("ttf") || ext == QLatin1String("otf") || ext == QLatin1String("ttc") ||
+                    ext == QLatin1String("woff") || ext == QLatin1String("woff2"))
+                {
+                    if (m_tempFontsDir.isEmpty())
+                    {
+                        m_tempFontsDir = QDir(baseDir).filePath(QStringLiteral("dt_temp_fonts"));
+                        QDir(m_tempFontsDir).removeRecursively();
+                        QDir().mkpath(m_tempFontsDir);
+                    }
+                    attachArgs << QStringLiteral("%1:%2").arg(att.id).arg(QDir(m_tempFontsDir).filePath(safeName));
+                }
+            }
+            if (!attachArgs.isEmpty())
+            {
+                const QString mkvextractExe = AppSettings::instance().mkvextractPath();
+                if (!mkvextractExe.isEmpty() && QFileInfo::exists(mkvextractExe))
+                {
+                    QStringList fullAttachArgs = {QStringLiteral("attachments"), m_actualInputMkv};
+                    fullAttachArgs.append(attachArgs);
+                    QByteArray attachOut;
+                    if (!m_processRunner->executeAndWait(mkvextractExe, fullAttachArgs, attachOut, 60000))
+                    {
+                        emit logMessage(QStringLiteral("Предупреждение: не удалось извлечь встроенные шрифты из MKV."),
+                                        LogCategory::APP, LogLevel::Warning);
+                    }
+                }
+            }
+        }
+    }
+    else if (useHardsub && hardsubMode == QLatin1String("external"))
+    {
+        const QString extSubsPath = m_params.value(QStringLiteral("externalSubsPath")).toString().trimmed();
+        if (!extSubsPath.isEmpty() && QFileInfo::exists(extSubsPath))
+        {
+            const QString ext = QFileInfo(extSubsPath).suffix().toLower();
+            const QString safeExt = ext.isEmpty() ? QStringLiteral("ass") : ext;
+            m_tempExtractedSubsPath = QDir(baseDir).filePath(QStringLiteral("dt_temp_ext_subs.%1").arg(safeExt));
+            QFile::remove(m_tempExtractedSubsPath);
+            if (!QFile::copy(extSubsPath, m_tempExtractedSubsPath))
+            {
+                emit logMessage(
+                    QStringLiteral("Ошибка: не удалось скопировать внешний файл субтитров во временную папку."),
+                    LogCategory::APP, LogLevel::Error);
+                m_tempExtractedSubsPath.clear();
+                cleanupTempFiles();
+                emit finished();
+                return;
+            }
         }
     }
 
@@ -227,18 +299,9 @@ void ManualRenderer::start()
     {
         emit logMessage("Критическая ошибка: пресет рендера '" + presetName + "' не найден в настройках.",
                         LogCategory::APP, LogLevel::Error);
+        cleanupTempFiles();
         emit finished();
         return;
-    }
-
-    QByteArray jsonData;
-    if (m_processRunner->executeAndWait(AppSettings::instance().mkvmergePath(), {"-J", m_actualInputMkv}, jsonData))
-    {
-        const MediaProbeResult probeResult = MediaProbe::parseMkvMergeJson(jsonData);
-        if (probeResult.ok && probeResult.durationNs > 0)
-        {
-            m_sourceDurationS = probeResult.durationNs / 1000000000LL;
-        }
     }
 
     if (m_sourceDurationS == 0)
@@ -268,6 +331,7 @@ void ManualRenderer::runStep()
         if (!parsePreset(cmdTemplate, m_currentVideoArgs, m_currentAudioArgs))
         {
             emit logMessage("Ошибка: не удалось распарсить пресет.", LogCategory::APP, LogLevel::Error);
+            cleanupTempFiles();
             emit finished();
             return;
         }
@@ -285,17 +349,24 @@ void ManualRenderer::runStep()
     case RenderState::MuxMP4Box:
     {
         program = AppSettings::instance().mp4boxPath();
-        args << "-add" << QString("%1#video").arg(m_tempVideoMp4) << "-add" << QString("%1#audio").arg(m_tempAudioM4a);
+        // Используем relative имена и workingDirectory, чтобы '#' в родительской папке не ломал -add
+        if (!m_outputBaseDir.isEmpty())
+        {
+            m_processRunner->setWorkingDirectory(m_outputBaseDir);
+        }
+        const QString relVideo = QFileInfo(m_tempVideoMp4).fileName();
+        const QString relAudio = QFileInfo(m_tempAudioM4a).fileName();
+        args << "-add" << QString("%1#video").arg(relVideo) << "-add" << QString("%1#audio").arg(relAudio);
 
         // Обработка глав
         QList<ChapterMarker> markers = prepareChapters();
         if (!markers.isEmpty() && ChapterHelper::writeOgmChapterText(markers, m_tempChaptersTxt))
         {
-            args << "-chap" << m_tempChaptersTxt;
+            args << "-chap" << QFileInfo(m_tempChaptersTxt).fileName();
             emit logMessage("Главы будут вшиты через MP4Box.", LogCategory::APP);
         }
 
-        args << "-new" << m_finalOutputMp4;
+        args << "-new" << QFileInfo(m_finalOutputMp4).fileName();
         stepName = "Сборка (Muxing) через MP4Box";
         break;
     }
@@ -316,12 +387,8 @@ bool ManualRenderer::parsePreset(const QString& commandTemplate, QStringList& ou
     bool useHardsub = m_params.value("useHardsub").toBool();
     if (useHardsub)
     {
-        QString subFilePath;
-        if (m_params.value("hardsubMode").toString() == "internal")
-        {
-            subFilePath = m_tempExtractedSubsPath;
-        }
-        else
+        QString subFilePath = m_tempExtractedSubsPath;
+        if (subFilePath.isEmpty() && m_params.value("hardsubMode").toString() != "internal")
         {
             subFilePath = m_params.value("externalSubsPath").toString();
         }
@@ -331,8 +398,11 @@ bool ManualRenderer::parsePreset(const QString& commandTemplate, QStringList& ou
             QFileInfo fileInfo(subFilePath);
             m_processRunner->setWorkingDirectory(fileInfo.absolutePath());
 
-            QString extEscaped = fileInfo.fileName().replace("'", "\\'");
-            QString filterValue = QString("filename='%1'").arg(extEscaped);
+            QString filterValue = QString("filename='%1'").arg(fileInfo.fileName());
+            if (!m_tempFontsDir.isEmpty() && QDir(m_tempFontsDir).exists())
+            {
+                filterValue += QStringLiteral(":fontsdir='%1'").arg(QFileInfo(m_tempFontsDir).fileName());
+            }
             processedTemplate.replace("%SIGNS%", filterValue);
 
             emit logMessage(QString("Hardsub: файл субтитров %1.").arg(fileInfo.fileName()), LogCategory::APP);
@@ -490,12 +560,34 @@ QList<ChapterMarker> ManualRenderer::prepareChapters()
     }
     else if (kTransferEmbedded && !m_actualInputMkv.isEmpty())
     {
-        const QString kEmbPath =
-            QDir(QFileInfo(m_actualInputMkv).absolutePath()).filePath("manual_chapters_extract.xml");
-        if (ChapterHelper::extractEmbeddedChaptersToFile(AppSettings::instance().mkvextractPath(), m_actualInputMkv,
-                                                         kEmbPath, m_processRunner))
+        if (m_actualInputMkv.endsWith(QLatin1String(".mkv"), Qt::CaseInsensitive))
         {
-            markers = ChapterHelper::loadChaptersFromFile(kEmbPath);
+            const QString kEmbPath =
+                QDir(QFileInfo(m_actualInputMkv).absolutePath()).filePath("manual_chapters_extract.xml");
+            if (ChapterHelper::extractEmbeddedChaptersToFile(AppSettings::instance().mkvextractPath(), m_actualInputMkv,
+                                                             kEmbPath, m_processRunner))
+            {
+                markers = ChapterHelper::loadChaptersFromFile(kEmbPath);
+            }
+        }
+        else
+        {
+            const QString ffprobePath = AppSettings::instance().ffprobePath();
+            if (!ffprobePath.isEmpty() && QFileInfo::exists(ffprobePath))
+            {
+                QByteArray json;
+                const QStringList args = {QStringLiteral("-v"),
+                                          QStringLiteral("quiet"),
+                                          QStringLiteral("-show_chapters"),
+                                          QStringLiteral("-print_format"),
+                                          QStringLiteral("json"),
+                                          QStringLiteral("-i"),
+                                          m_actualInputMkv};
+                if (m_processRunner->executeAndWait(ffprobePath, args, json))
+                {
+                    markers = ChapterHelper::parseFfprobeChaptersJson(json);
+                }
+            }
         }
     }
     return markers;
@@ -633,7 +725,7 @@ void ManualRenderer::onProcessText(const QString& output)
 
     QRegularExpression re("time=(\\d{2}):(\\d{2}):(\\d{2})\\.(\\d{2})");
     QRegularExpressionMatch match = re.match(output);
-    if (match.hasMatch())
+    if (match.hasMatch() && (m_currentState == RenderState::VideoPass1 || m_currentState == RenderState::VideoPass2))
     {
         int hours = match.captured(1).toInt();
         int minutes = match.captured(2).toInt();
@@ -650,6 +742,10 @@ void ManualRenderer::onProcessText(const QString& output)
                                                                (m_preset.isTwoPass() ? 50 : 100));
             emit progressUpdated(qMin(100, percentage), "Рендер MP4");
         }
+    }
+    else if (match.hasMatch() && m_currentState == RenderState::AudioPass)
+    {
+        emit progressUpdated(-1, QStringLiteral("Аудио: Кодирование"));
     }
 }
 
@@ -672,9 +768,22 @@ void ManualRenderer::cleanupTempFiles()
         QFile::remove(m_tempExtractedSubsPath);
         m_tempExtractedSubsPath.clear();
     }
+    if (!m_tempFontsDir.isEmpty())
+    {
+        QDir(m_tempFontsDir).removeRecursively();
+        m_tempFontsDir.clear();
+    }
+    if (!m_outputBaseDir.isEmpty())
+    {
+        QFile::remove(QDir(m_outputBaseDir).filePath(QStringLiteral("x265_2pass.log")));
+        QFile::remove(QDir(m_outputBaseDir).filePath(QStringLiteral("x265_2pass.log.cutree")));
+    }
     if (!m_actualInputMkv.isEmpty())
     {
-        QFile::remove(QDir(QFileInfo(m_actualInputMkv).absolutePath()).filePath("manual_chapters_extract.xml"));
+        const QString inDir = QFileInfo(m_actualInputMkv).absolutePath();
+        QFile::remove(QDir(inDir).filePath("manual_chapters_extract.xml"));
+        QFile::remove(QDir(inDir).filePath(QStringLiteral("x265_2pass.log")));
+        QFile::remove(QDir(inDir).filePath(QStringLiteral("x265_2pass.log.cutree")));
     }
 }
 

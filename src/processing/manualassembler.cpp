@@ -131,7 +131,13 @@ void ManualAssembler::convertAudio()
     m_currentStep = Step::ConvertingAudio;
     emit logMessage("Шаг 2: Конвертация аудио...", LogCategory::APP);
 
-    const QString audioPath = m_params["russianAudioPath"].toString();
+    const QString audioPath = m_params["russianAudioPath"].toString().trimmed();
+    if (audioPath.isEmpty())
+    {
+        emit logMessage(QStringLiteral("Русское аудио не указано — конвертация пропущена."), LogCategory::APP);
+        processSubtitlesAndAssemble();
+        return;
+    }
     const QString targetFormat = m_params.value("convertAudioFormat", QStringLiteral("aac")).toString();
     if ((targetFormat == QLatin1String("eac3") || targetFormat == QLatin1String("auto")) &&
         audioPath.endsWith(QLatin1String(".eac3"), Qt::CaseInsensitive))
@@ -202,7 +208,8 @@ void ManualAssembler::convertAudio()
     {
         if (isAac)
         {
-            return path.endsWith(QLatin1String(".mka"), Qt::CaseInsensitive);
+            return path.endsWith(QLatin1String(".mka"), Qt::CaseInsensitive) &&
+                   info.codecName.compare(QLatin1String("aac"), Qt::CaseInsensitive) == 0;
         }
         return path.endsWith(QLatin1Char('.') + effectiveFormat, Qt::CaseInsensitive);
     };
@@ -308,6 +315,14 @@ void ManualAssembler::cleanupTempFiles()
         QFile::remove(m_tempTvoePcmWavPath);
         m_tempTvoePcmWavPath.clear();
     }
+    for (const QString& tempPath : std::as_const(m_tempFilesToClean))
+    {
+        if (!tempPath.isEmpty())
+        {
+            QFile::remove(tempPath);
+        }
+    }
+    m_tempFilesToClean.clear();
 }
 
 bool ManualAssembler::resolveOutputPath(QString& outFullPath, QString& outTargetDir)
@@ -539,6 +554,7 @@ QString ManualAssembler::resolveChaptersPathForMkvMerge()
 
     const QString embPath = QDir(baseDir).filePath(QStringLiteral("chapters_embedded_ma.xml"));
     const QString muxPath = QDir(baseDir).filePath(QStringLiteral("chapters_mux_ma.xml"));
+    m_tempFilesToClean << embPath << muxPath;
 
     if (videoPath.endsWith(QStringLiteral(".mkv"), Qt::CaseInsensitive))
     {
@@ -663,9 +679,9 @@ void ManualAssembler::assemble()
     int nextFileIndex = 0;
 
     int videoFileIndex = -1;
-    if (m_params.contains("videoPath"))
+    if (m_params.contains("videoPath") && !m_params["videoPath"].toString().trimmed().isEmpty())
     {
-        const QString videoPath = m_params["videoPath"].toString();
+        const QString videoPath = m_params["videoPath"].toString().trimmed();
         const QString ext = QFileInfo(videoPath).suffix().toLower();
         const bool isContainer = (ext == "mp4" || ext == "mkv" || ext == "m4v" || ext == "mov" || ext == "ts");
 

@@ -78,6 +78,7 @@ private:
     QString m_finalMkvPath;
     QString m_tempTvoeSrtPath;
     QString m_tempTvoePcmWavPath;
+    QStringList m_tempFilesToClean;
     QStringList m_lastMkvmergeLines;
 };
 

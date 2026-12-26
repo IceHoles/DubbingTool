@@ -88,6 +88,8 @@ private:
     QPointer<RenderHelper> m_activeRenderHelper;
     qint64 m_sourceDurationS = 0;
     QString m_tempExtractedSubsPath;
+    QString m_tempFontsDir;
+    QString m_outputBaseDir;
 
     QString m_actualInputMkv;
     QString m_tempVideoMp4;

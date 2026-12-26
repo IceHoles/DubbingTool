@@ -14,6 +14,7 @@ TrackSelectorDialog::TrackSelectorDialog(const QList<AudioTrackInfo>& tracks, QW
         if (auto* btn = ui->buttonBox->button(QDialogButtonBox::Cancel))
         {
             btn->setText(tr("Не использовать звук из видео"));
+            connect(btn, &QPushButton::clicked, this, [this]() { m_declined = true; });
         }
         if (auto* btn = ui->buttonBox->button(QDialogButtonBox::Ok))
         {
