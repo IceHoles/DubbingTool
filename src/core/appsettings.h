@@ -115,7 +115,7 @@ private:
     mutable bool m_hasAacAtCodec = false;
     QSet<LogCategory> m_enabledLogCategories;
     QString m_qbittorrentHost;
-    int m_qbittorrentPort;
+    int m_qbittorrentPort = 8080;
     QString m_qbittorrentUser;
     QString m_qbittorrentPassword;
     QString m_mkvmergePath;
@@ -124,8 +124,8 @@ private:
     QString m_qbittorrentPath;
     QString m_nugenAmbPath;
     QString m_mp4boxPath;
-    bool m_deleteTempFiles;
-    UserFileAction m_userFileAction;
+    bool m_deleteTempFiles = false;
+    UserFileAction m_userFileAction = UserFileAction::Move;
     QString m_projectDirectory;
     QList<RenderPreset> m_renderPresets;
 };

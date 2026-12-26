@@ -503,16 +503,36 @@ QList<ChapterMarker> ManualRenderer::prepareChapters()
 
 void ManualRenderer::cancelOperation()
 {
+    m_cancelled = true;
     emit logMessage("Получена команда на отмену ручного рендера...", LogCategory::APP);
     if (m_processRunner != nullptr)
     {
         m_processRunner->killProcess();
     }
+    if (m_activeRenderHelper)
+    {
+        m_activeRenderHelper->deleteLater();
+        m_activeRenderHelper.clear();
+        cleanupTempFiles();
+        emit finished();
+    }
+}
+
+void ManualRenderer::onBitrateCheckResponse(bool accepted, const QString& pass1, const QString& pass2)
+{
+    if (m_cancelled)
+    {
+        return;
+    }
+    if (m_activeRenderHelper)
+    {
+        m_activeRenderHelper->onDialogFinished(accepted, pass1, pass2);
+    }
 }
 
 void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    if (m_processRunner != nullptr && m_processRunner->wasKilled())
+    if (m_cancelled || (m_processRunner != nullptr && m_processRunner->wasKilled()))
     {
         cleanupTempFiles();
         emit logMessage("Ручной рендер отменен пользователем.", LogCategory::APP);
@@ -543,6 +563,7 @@ void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
         else
         {
             auto* helper = new RenderHelper(m_preset, m_tempVideoMp4, m_processRunner, this);
+            m_activeRenderHelper = helper;
             connect(helper, &RenderHelper::logMessage, this, &ManualRenderer::logMessage);
             connect(helper, &RenderHelper::showDialogRequest, this, &ManualRenderer::bitrateCheckRequest);
             connect(helper, &RenderHelper::finished, this, &ManualRenderer::onBitrateCheckFinished);
@@ -553,6 +574,7 @@ void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
     case RenderState::VideoPass2:
     {
         auto* helper = new RenderHelper(m_preset, m_tempVideoMp4, m_processRunner, this);
+        m_activeRenderHelper = helper;
         connect(helper, &RenderHelper::logMessage, this, &ManualRenderer::logMessage);
         connect(helper, &RenderHelper::showDialogRequest, this, &ManualRenderer::bitrateCheckRequest);
         connect(helper, &RenderHelper::finished, this, &ManualRenderer::onBitrateCheckFinished);
@@ -581,6 +603,10 @@ void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
 
 void ManualRenderer::onProcessError(const QString& error)
 {
+    if (m_cancelled || (m_processRunner != nullptr && m_processRunner->wasKilled()))
+    {
+        return;
+    }
     emit logMessage(error, LogCategory::APP, LogLevel::Error);
 }
 
@@ -654,6 +680,13 @@ void ManualRenderer::cleanupTempFiles()
 
 void ManualRenderer::onBitrateCheckFinished(RerenderDecision decision, const RenderPreset& newPreset)
 {
+    m_activeRenderHelper.clear();
+    if (m_cancelled)
+    {
+        cleanupTempFiles();
+        emit finished();
+        return;
+    }
     if (decision == RerenderDecision::Rerender)
     {
         emit logMessage("Получено решение о перерендере.", LogCategory::APP);

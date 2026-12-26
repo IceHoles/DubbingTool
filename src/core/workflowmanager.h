@@ -21,6 +21,7 @@
 #include <QNetworkCookie>
 #include <QNetworkReply>
 #include <QObject>
+#include <QPointer>
 #include <QSettings>
 #include <QTimer>
 #include <QXmlStreamReader>
@@ -96,8 +97,14 @@ struct PathManager
         result.replace('|', ' ');
         result.replace('?', ' ');
         result.replace('*', ' ');
-        // Collapse multiple spaces into one
+        result.replace('/', ' ');
+        result.replace('\\', ' ');
+        // Collapse multiple spaces into one and trim trailing dots/spaces (Windows invalid)
         result = result.simplified();
+        while (result.endsWith(QLatin1Char('.')) || result.endsWith(QLatin1Char(' ')))
+        {
+            result.chop(1);
+        }
         return result;
     }
 
@@ -196,6 +203,7 @@ public slots:
     void resumeWithSignStyles(const QStringList& styles);
     void resumeWithSelectedAudioTrack(int trackId);
     void resumeAfterSubEdit();
+    void onBitrateCheckResponse(bool accepted, const QString& pass1, const QString& pass2);
 
 signals:
     void logMessage(const QString& message, LogCategory category = LogCategory::APP, LogLevel level = LogLevel::Info);
@@ -346,6 +354,8 @@ private:
     SourceFormat m_sourceFormat = SourceFormat::Unknown;
 
     bool m_wasUserInputRequested = false;
+    bool m_cancelled = false;
+    QPointer<RenderHelper> m_activeRenderHelper;
     bool m_wereStylesRequested = false;
     bool m_wereFontsRequested = false;
     bool m_isNormalizationEnabled = false;

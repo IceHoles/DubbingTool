@@ -132,6 +132,9 @@ private:
     bool m_didLaunchNugen = false;
     bool m_manageNugenGui = true;
     int m_nugenLaunchDelayMs = 3000;
+    QTimer* m_nugenLaunchTimer = nullptr;
+    QString m_pendingAmbCmdPath;
+    QString m_pendingTempInputPath;
 
     // Conversion state
     QString m_currentInputAudio;

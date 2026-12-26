@@ -7,6 +7,7 @@
 
 #include <QDir>
 #include <QObject>
+#include <QPointer>
 #include <QProcess>
 #include <QStringList>
 #include <QVariantMap>
@@ -55,6 +56,7 @@ public:
 
 public slots:
     void cancelOperation();
+    void onBitrateCheckResponse(bool accepted, const QString& pass1, const QString& pass2);
 
 signals:
     void logMessage(const QString&, LogCategory, LogLevel = LogLevel::Info);
@@ -82,6 +84,8 @@ private:
     RenderPreset m_preset;
 
     RenderState m_currentState = RenderState::Init;
+    bool m_cancelled = false;
+    QPointer<RenderHelper> m_activeRenderHelper;
     qint64 m_sourceDurationS = 0;
     QString m_tempExtractedSubsPath;
 

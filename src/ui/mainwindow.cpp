@@ -785,6 +785,8 @@ void MainWindow::on_startButton_clicked()
     connect(this, &MainWindow::signStylesProvided, workflowManager, &WorkflowManager::resumeWithSignStyles);
     connect(workflowManager, &WorkflowManager::bitrateCheckRequest, this, &MainWindow::onBitrateCheckRequest,
             Qt::QueuedConnection);
+    connect(this, &MainWindow::bitrateCheckResponded, workflowManager, &WorkflowManager::onBitrateCheckResponse,
+            Qt::QueuedConnection);
 
     connect(workflowManager, &WorkflowManager::pauseForSubEditRequest, this, &MainWindow::onPauseForSubEditRequest,
             Qt::QueuedConnection);
@@ -801,6 +803,8 @@ void MainWindow::on_startButton_clicked()
     {
         connect(thread, &QThread::started, workflowManager, &WorkflowManager::start);
     }
+    connect(workflowManager, &WorkflowManager::finished, thread, &QThread::quit, Qt::DirectConnection);
+    connect(workflowManager, &WorkflowManager::workflowAborted, thread, &QThread::quit, Qt::DirectConnection);
     connect(workflowManager, &WorkflowManager::finished, this, &MainWindow::finishWorkerProcess);
     connect(workflowManager, &WorkflowManager::workflowAborted, this, &MainWindow::finishWorkerProcess);
 
@@ -869,6 +873,11 @@ void MainWindow::onMultipleTorrentsFound(const QList<TorrentInfo>& candidates)
         if (selectedIndex >= 0 && selectedIndex < candidates.size())
         {
             emit torrentSelected(candidates[selectedIndex]);
+        }
+        else
+        {
+            logMessage("Выбран некорректный торрент. Процесс прерван.", LogCategory::APP, LogLevel::Warning);
+            emit torrentSelected({});
         }
     }
     else
@@ -995,6 +1004,7 @@ void MainWindow::startManualAssembly()
     worker->moveToThread(thread);
 
     connect(thread, &QThread::started, worker, &ManualAssembler::start);
+    connect(worker, &ManualAssembler::finished, thread, &QThread::quit, Qt::DirectConnection);
     connect(worker, &ManualAssembler::finished, this,
             [this, isTvoeMode](bool success)
             {
@@ -1032,12 +1042,15 @@ void MainWindow::startManualRender()
     worker->moveToThread(thread);
 
     connect(thread, &QThread::started, worker, &ManualRenderer::start);
+    connect(worker, &ManualRenderer::finished, thread, &QThread::quit, Qt::DirectConnection);
     connect(worker, &ManualRenderer::finished, this, &MainWindow::finishWorkerProcess);
     connect(worker, &ManualRenderer::logMessage, this, &MainWindow::logMessage);
     connect(worker, &ManualRenderer::progressUpdated, this, &MainWindow::updateProgress);
     connect(thread, &QThread::finished, worker, &QObject::deleteLater);
     connect(worker, &QObject::destroyed, thread, &QObject::deleteLater);
     connect(worker, &ManualRenderer::bitrateCheckRequest, this, &MainWindow::onBitrateCheckRequest,
+            Qt::QueuedConnection);
+    connect(this, &MainWindow::bitrateCheckResponded, worker, &ManualRenderer::onBitrateCheckResponse,
             Qt::QueuedConnection);
 
     thread->start();
@@ -1106,14 +1119,17 @@ void MainWindow::closeEvent(QCloseEvent* event)
     if (m_currentWorker)
     {
         logMessage("Запрошена отмена операции перед закрытием...", LogCategory::APP);
+        QThread* workerThread = m_currentWorker->thread();
         QMetaObject::invokeMethod(m_currentWorker, "cancelOperation", Qt::QueuedConnection);
 
-        if (m_currentWorker && m_currentWorker->thread())
+        if (workerThread && workerThread != QThread::currentThread())
         {
-            if (!m_currentWorker->thread()->wait(5000))
+            if (!workerThread->wait(5000))
             {
-                logMessage("Поток не завершился штатно, будет прерван принудительно.", LogCategory::APP);
-                m_currentWorker->thread()->terminate();
+                logMessage("Поток не завершился за 5 секунд, запрашивается выход цикла событий.", LogCategory::APP,
+                           LogLevel::Warning);
+                workerThread->quit();
+                workerThread->wait(1000);
             }
         }
 
@@ -1361,20 +1377,10 @@ void MainWindow::onBitrateCheckRequest(const RenderPreset& preset, double actual
     RerenderDialog dialog(preset, actualBitrate, this);
     bool accepted = (dialog.exec() == QDialog::Accepted);
 
-    // Ответ нужно передать обратно в рабочий поток, где живет воркер
-    if (m_currentWorker)
-    {
-        QString pass1 = accepted ? dialog.getCommandPass1() : "";
-        QString pass2 = accepted ? dialog.getCommandPass2() : "";
-
-        // Находим дочерний RenderHelper и вызываем его слот
-        RenderHelper* helper = m_currentWorker->findChild<RenderHelper*>();
-        if (helper)
-        {
-            QMetaObject::invokeMethod(helper, "onDialogFinished", Qt::QueuedConnection, Q_ARG(bool, accepted),
-                                      Q_ARG(QString, pass1), Q_ARG(QString, pass2));
-        }
-    }
+    // Ответ передаётся в рабочий поток через сигнал (без cross-thread findChild)
+    const QString pass1 = accepted ? dialog.getCommandPass1() : QString();
+    const QString pass2 = accepted ? dialog.getCommandPass2() : QString();
+    emit bitrateCheckResponded(accepted, pass1, pass2);
 }
 
 void MainWindow::onPauseForSubEditRequest(const QString& subFilePath)

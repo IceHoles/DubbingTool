@@ -69,6 +69,7 @@ signals:
     void torrentSelected(const TorrentInfo& selected);
     void audioTrackSelected(int trackId);
     void subEditFinished();
+    void bitrateCheckResponded(bool accepted, const QString& pass1, const QString& pass2);
 
 protected:
     void closeEvent(QCloseEvent* event) override;

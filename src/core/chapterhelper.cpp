@@ -87,7 +87,7 @@ qint64 parseMatroskaTimeToNs(const QString& text)
         minutes = parts.at(0).toLongLong(&okMinutes);
         secToken = parts.at(1);
     }
-    if (!okHours || !okMinutes)
+    if (!okHours || !okMinutes || hours < 0 || minutes < 0)
     {
         return -1;
     }
@@ -100,7 +100,7 @@ qint64 parseMatroskaTimeToNs(const QString& text)
     const QString secWholeToken = fracSeparator >= 0 ? secToken.left(fracSeparator) : secToken;
     QString frac = fracSeparator >= 0 ? secToken.mid(fracSeparator + 1) : QString();
     const qint64 sec = secWholeToken.toLongLong(&okSeconds);
-    if (!okSeconds)
+    if (!okSeconds || sec < 0)
     {
         return -1;
     }
@@ -112,7 +112,12 @@ qint64 parseMatroskaTimeToNs(const QString& text)
     {
         frac = frac.left(9);
     }
-    const qint64 fracNs = frac.toLongLong();
+    bool okFrac = false;
+    const qint64 fracNs = frac.toLongLong(&okFrac);
+    if (!okFrac || fracNs < 0)
+    {
+        return -1;
+    }
     const qint64 secPart = hours * 3600LL + minutes * 60LL + sec;
     return fracNs + secPart * 1000000000LL;
 }
@@ -288,9 +293,7 @@ QList<ChapterMarker> ChapterHelper::parseMatroskaChapterXmlData(const QByteArray
 {
     QList<ChapterMarker> out;
     QDomDocument doc;
-    QString err;
-    int errLine = 0;
-    if (!doc.setContent(data, &err, &errLine))
+    if (!doc.setContent(data))
     {
         return out;
     }
@@ -349,7 +352,7 @@ QList<ChapterMarker> ChapterHelper::loadChaptersFromFile(const QString& path)
 bool ChapterHelper::extractEmbeddedChaptersToFile(const QString& mkvextractPath, const QString& mkvPath,
                                                   const QString& outXmlPath, IProcessRunner* proc)
 {
-    if (!QFileInfo::exists(mkvextractPath) || !QFileInfo::exists(mkvPath))
+    if (proc == nullptr || !QFileInfo::exists(mkvextractPath) || !QFileInfo::exists(mkvPath))
     {
         return false;
     }
@@ -539,10 +542,13 @@ bool ChapterHelper::writeFfmetadata(const QList<ChapterMarker>& chapters, qint64
     {
         return false;
     }
+    QList<ChapterMarker> sortedChapters = chapters;
+    std::sort(sortedChapters.begin(), sortedChapters.end(),
+              [](const ChapterMarker& a, const ChapterMarker& b) { return a.startNs < b.startNs; });
     qint64 durNs = durationNs;
     if (durNs <= 0)
     {
-        durNs = chapters.last().startNs + 1000000000LL; // +1s fallback
+        durNs = sortedChapters.last().startNs + 1000000000LL; // +1s fallback
     }
 
     QFile f(outPath);
@@ -553,11 +559,11 @@ bool ChapterHelper::writeFfmetadata(const QList<ChapterMarker>& chapters, qint64
     QTextStream ts(&f);
     ts.setEncoding(QStringConverter::Utf8);
     ts << ";FFMETADATA1\n";
-    for (int i = 0; i < chapters.size(); ++i)
+    for (qsizetype i = 0; i < sortedChapters.size(); ++i)
     {
-        const qint64 start = chapters.at(i).startNs;
-        const qint64 fallbackEnd = (i + 1 < chapters.size()) ? chapters.at(i + 1).startNs : durNs;
-        const qint64 explicitEnd = chapters.at(i).endNs;
+        const qint64 start = qMax<qint64>(0, sortedChapters.at(i).startNs);
+        const qint64 fallbackEnd = (i + 1 < sortedChapters.size()) ? sortedChapters.at(i + 1).startNs : durNs;
+        const qint64 explicitEnd = sortedChapters.at(i).endNs;
         const qint64 end = (explicitEnd > start) ? explicitEnd : fallbackEnd;
         if (end <= start)
         {
@@ -567,7 +573,9 @@ bool ChapterHelper::writeFfmetadata(const QList<ChapterMarker>& chapters, qint64
         ts << "TIMEBASE=1/1000000000\n";
         ts << "START=" << start << "\n";
         ts << "END=" << end << "\n";
-        QString t = chapters.at(i).title;
+        QString t = sortedChapters.at(i).title;
+        t.replace(QLatin1Char('\r'), QString());
+        t.replace(QLatin1Char('\n'), QLatin1String(" "));
         t.replace(QLatin1Char('\\'), QLatin1String("\\\\"));
         t.replace(QLatin1Char('='), QLatin1String("\\="));
         t.replace(QLatin1Char('#'), QLatin1String("\\#"));
@@ -588,10 +596,10 @@ bool ChapterHelper::writeOgmChapterText(const QList<ChapterMarker>& chapters, co
     QTextStream ts(&f);
     ts.setEncoding(QStringConverter::Utf8);
 
-    for (int i = 0; i < chapters.size(); ++i)
+    for (qsizetype i = 0; i < chapters.size(); ++i)
     {
         const ChapterMarker& ch = chapters.at(i);
-        qint64 totalMs = ch.startNs / 1000000LL;
+        qint64 totalMs = qMax<qint64>(0, ch.startNs) / 1000000LL;
         qint64 ms = totalMs % 1000;
         qint64 s = (totalMs / 1000) % 60;
         qint64 m = (totalMs / 60000) % 60;
@@ -604,8 +612,11 @@ bool ChapterHelper::writeOgmChapterText(const QList<ChapterMarker>& chapters, co
                               .arg(ms, 3, 10, QLatin1Char('0'));
 
         QString idx = QString::number(i + 1).rightJustified(2, QLatin1Char('0'));
+        QString cleanTitle = ch.title;
+        cleanTitle.replace(QLatin1Char('\r'), QString());
+        cleanTitle.replace(QLatin1Char('\n'), QLatin1String(" "));
         ts << "CHAPTER" << idx << "=" << timeStr << "\n";
-        ts << "CHAPTER" << idx << "NAME=" << ch.title << "\n";
+        ts << "CHAPTER" << idx << "NAME=" << cleanTitle << "\n";
     }
     return true;
 }
@@ -613,7 +624,7 @@ bool ChapterHelper::writeOgmChapterText(const QList<ChapterMarker>& chapters, co
 bool ChapterHelper::applyChaptersToMp4(const QString& mp4Path, const QList<ChapterMarker>& chapters, qint64 durationNs,
                                        const QString& ffmpegPath, IProcessRunner* proc, QString* errorMessage)
 {
-    if (chapters.isEmpty() || !QFileInfo::exists(mp4Path) || ffmpegPath.isEmpty())
+    if (proc == nullptr || chapters.isEmpty() || !QFileInfo::exists(mp4Path) || ffmpegPath.isEmpty())
     {
         if (errorMessage)
         {
@@ -622,6 +633,8 @@ bool ChapterHelper::applyChaptersToMp4(const QString& mp4Path, const QList<Chapt
         return false;
     }
     QList<ChapterMarker> chaptersForMp4 = chapters;
+    std::sort(chaptersForMp4.begin(), chaptersForMp4.end(),
+              [](const ChapterMarker& a, const ChapterMarker& b) { return a.startNs < b.startNs; });
     if (!chaptersForMp4.isEmpty() && chaptersForMp4.first().startNs > 0)
     {
         ChapterMarker lead;
@@ -647,48 +660,41 @@ bool ChapterHelper::applyChaptersToMp4(const QString& mp4Path, const QList<Chapt
     // (Encode pass may still leave chapter metadata in the file despite -map_chapters -1 on that command.)
     const QString stripPath = mp4Path + QStringLiteral(".strip_chapters.mp4");
     QFile::remove(stripPath);
+    constexpr int kRemuxTimeoutMs = 300000;
     QByteArray stripErr;
     QStringList stripArgs;
     stripArgs << QStringLiteral("-y") << QStringLiteral("-i") << QFileInfo(mp4Path).absoluteFilePath()
-              << QStringLiteral("-map") << QStringLiteral("0:v") << QStringLiteral("-map") << QStringLiteral("0:a")
+              << QStringLiteral("-map") << QStringLiteral("0:v") << QStringLiteral("-map") << QStringLiteral("0:a?")
               << QStringLiteral("-map_chapters") << QStringLiteral("-1") << QStringLiteral("-codec")
               << QStringLiteral("copy") << QFileInfo(stripPath).absoluteFilePath();
-    bool stripOk = proc->executeAndWait(ffmpegPath, stripArgs, stripErr);
-    if (!stripOk || !QFileInfo::exists(stripPath))
-    {
-        stripArgs.clear();
-        stripArgs << QStringLiteral("-y") << QStringLiteral("-i") << QFileInfo(mp4Path).absoluteFilePath()
-                  << QStringLiteral("-map") << QStringLiteral("0:v") << QStringLiteral("-map_chapters")
-                  << QStringLiteral("-1") << QStringLiteral("-codec") << QStringLiteral("copy")
-                  << QFileInfo(stripPath).absoluteFilePath();
-        stripErr.clear();
-        stripOk = proc->executeAndWait(ffmpegPath, stripArgs, stripErr);
-    }
+    const bool stripOk = proc->executeAndWait(ffmpegPath, stripArgs, stripErr, kRemuxTimeoutMs);
     const QString inputForChapterMux = (stripOk && QFileInfo::exists(stripPath))
                                            ? QFileInfo(stripPath).absoluteFilePath()
                                            : QFileInfo(mp4Path).absoluteFilePath();
 
     QStringList args;
-    // Only video+audio; chapters from ffmetadata (input 1).
+    // Only video+optional audio; chapters from ffmetadata (input 1).
     args << QStringLiteral("-y") << QStringLiteral("-i") << inputForChapterMux << QStringLiteral("-i")
          << QFileInfo(ffmetaPath).absoluteFilePath() << QStringLiteral("-map") << QStringLiteral("0:v")
-         << QStringLiteral("-map") << QStringLiteral("0:a") << QStringLiteral("-map_chapters") << QStringLiteral("1")
+         << QStringLiteral("-map") << QStringLiteral("0:a?") << QStringLiteral("-map_chapters") << QStringLiteral("1")
          << QStringLiteral("-codec") << QStringLiteral("copy") << QFileInfo(tmpPath).absoluteFilePath();
 
     QByteArray errOut;
-    if (!proc->executeAndWait(ffmpegPath, args, errOut))
+    if (!proc->executeAndWait(ffmpegPath, args, errOut, kRemuxTimeoutMs))
     {
         QFile::remove(tmpPath);
         QFile::remove(stripPath);
+        QFile::remove(ffmetaPath);
         if (errorMessage)
         {
-            *errorMessage = QString::fromUtf8(errOut);
+            *errorMessage = errOut.isEmpty() ? QStringLiteral("ffmpeg chapter mux failed") : QString::fromUtf8(errOut);
         }
         return false;
     }
     if (!QFileInfo::exists(tmpPath))
     {
         QFile::remove(stripPath);
+        QFile::remove(ffmetaPath);
         if (errorMessage)
         {
             *errorMessage = QStringLiteral("output missing");
@@ -696,18 +702,30 @@ bool ChapterHelper::applyChaptersToMp4(const QString& mp4Path, const QList<Chapt
         return false;
     }
 
-    QFile::remove(mp4Path);
-    if (!QFile::rename(tmpPath, mp4Path))
+    const QString backupPath = mp4Path + QStringLiteral(".bak_chapters.mp4");
+    QFile::remove(backupPath);
+    if (!QFile::rename(mp4Path, backupPath))
     {
-        QFile::remove(stripPath);
-        QFile::remove(tmpPath);
         QFile::remove(ffmetaPath);
+        QFile::remove(stripPath);
         if (errorMessage)
         {
-            *errorMessage = QStringLiteral("rename failed");
+            *errorMessage = QStringLiteral("backup rename failed; temp output kept at ") + tmpPath;
         }
         return false;
     }
+    if (!QFile::rename(tmpPath, mp4Path))
+    {
+        QFile::rename(backupPath, mp4Path);
+        QFile::remove(ffmetaPath);
+        QFile::remove(stripPath);
+        if (errorMessage)
+        {
+            *errorMessage = QStringLiteral("rename failed; original restored");
+        }
+        return false;
+    }
+    QFile::remove(backupPath);
     QFile::remove(ffmetaPath);
     QFile::remove(stripPath);
     return true;

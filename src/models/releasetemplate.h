@@ -37,7 +37,7 @@ public:
 
     // Данные для qBittorrent Web API
     QString webUiHost;
-    int webUiPort;
+    int webUiPort = 8080;
     QString webUiUser;
     QString webUiPassword;
 
@@ -50,7 +50,7 @@ public:
     /// Если true — в авто-режиме показывается поле пути к XML глав на главной странице; при отсутствии глав —
     /// предупреждение в лог.
     bool chaptersEnabled = true;
-    bool useOriginalAudio = false;    // Использовать оригинальную аудиодорожку
+    bool useOriginalAudio = true;     // Использовать оригинальную аудиодорожку
     bool isCustomTranslation = false; // Свой перевод или нет
     bool createSrtMaster = false;     // Нужен ли .mkv с .srt и аудио без сжатия
     QString director;                 // Режиссер

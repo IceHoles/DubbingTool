@@ -38,9 +38,10 @@ private:
     // Храним список всех запущенных этим менеджером процессов
     QList<QProcess*> m_activeProcesses;
     bool m_wasKilled = false;
+    bool m_destroying = false;
     QString m_workingDir;
-    QHash<QProcess*, QString> m_stdoutBuffers;
-    QHash<QProcess*, QString> m_stderrBuffers;
+    QHash<QProcess*, QByteArray> m_stdoutBuffers;
+    QHash<QProcess*, QByteArray> m_stderrBuffers;
 };
 
 #endif // PROCESSMANAGER_H

@@ -216,6 +216,7 @@ if(ENABLE_CLANG_TIDY)
         set(CLANG_TIDY_COMMAND
             "${CLANG_TIDY_EXE}"
             "--warnings-as-errors=bugprone-*,clang-analyzer-*,-clang-analyzer-cplusplus.NewDelete,-bugprone-reserved-identifier"
+            "--extra-arg=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
         )
         set_target_properties(${PROJECT_NAME} PROPERTIES
             CXX_CLANG_TIDY "${CLANG_TIDY_COMMAND}"

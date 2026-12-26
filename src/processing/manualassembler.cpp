@@ -914,10 +914,7 @@ void ManualAssembler::onProcessText(const QString& output)
 void ManualAssembler::cancelOperation()
 {
     emit logMessage("Получена команда на отмену ручной сборки...", LogCategory::APP);
-    const Step prevStep = m_currentStep;
     m_currentStep = Step::Idle;
-    const bool audioIdleBeforeCancel =
-        (m_audioProcessor != nullptr && m_audioProcessor->state() == AudioProcessor::State::Idle);
 
     if (m_audioProcessor != nullptr)
     {
@@ -929,8 +926,7 @@ void ManualAssembler::cancelOperation()
     }
     cleanupTempFiles();
 
-    if ((prevStep == Step::NormalizingAudio || (prevStep == Step::ConvertingAudio && audioIdleBeforeCancel)) &&
-        !m_finishedEmitted)
+    if (!m_finishedEmitted)
     {
         m_finishedEmitted = true;
         emit finished(false);

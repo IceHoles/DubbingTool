@@ -15,8 +15,22 @@
 #include <QTimer>
 
 AudioProcessor::AudioProcessor(IProcessRunner* runner, QObject* parent)
-    : QObject(parent), m_runner(runner), m_progressTimer(new QTimer(this))
+    : QObject(parent), m_runner(runner), m_nugenLaunchTimer(new QTimer(this)), m_progressTimer(new QTimer(this))
 {
+    m_nugenLaunchTimer->setSingleShot(true);
+    connect(m_nugenLaunchTimer, &QTimer::timeout, this,
+            [this]()
+            {
+                if (m_state != State::Normalizing)
+                {
+                    return;
+                }
+                emit logMessage(QStringLiteral("Запуск AMBCmd для обработки файла: ") + m_pendingTempInputPath,
+                                LogCategory::APP);
+                emit progressUpdated(-1, QStringLiteral("Нормализация аудиофайла"));
+                m_runner->startProcess(m_pendingAmbCmdPath, {QStringLiteral("-a"), m_pendingTempInputPath});
+            });
+
     if (!m_runner)
     {
         m_runner = new ProcessManager(this);
@@ -32,6 +46,10 @@ AudioProcessor::AudioProcessor(IProcessRunner* runner, QObject* parent)
 
 AudioProcessor::~AudioProcessor()
 {
+    if (m_nugenLaunchTimer)
+    {
+        m_nugenLaunchTimer->stop();
+    }
     if (m_progressTimer)
     {
         m_progressTimer->stop();
@@ -52,11 +70,21 @@ AudioProcessor::~AudioProcessor()
 
 void AudioProcessor::cancel()
 {
+    if (m_nugenLaunchTimer)
+    {
+        m_nugenLaunchTimer->stop();
+    }
     if (m_progressTimer)
     {
         m_progressTimer->stop();
     }
     cleanupProgressFile();
+
+    const bool wasNormalizing = (m_state == State::Normalizing);
+    const QString origWav = m_originalWavPath;
+    m_state = State::Idle;
+    m_pendingAmbCmdPath.clear();
+    m_pendingTempInputPath.clear();
 
     if (m_runner)
     {
@@ -69,7 +97,11 @@ void AudioProcessor::cancel()
         m_didLaunchNugen = false;
     }
 
-    m_state = State::Idle;
+    if (wasNormalizing && !origWav.isEmpty())
+    {
+        QFile::remove(getTempNugenWavPath(origWav));
+        QFile::remove(getCorrectedNugenWavPath(origWav));
+    }
 }
 
 QString AudioProcessor::getTempNugenWavPath(const QString& inputWav)
@@ -311,24 +343,19 @@ bool AudioProcessor::startNormalization(const QString& inputWav)
         m_didLaunchNugen = true;
     }
 
-    auto launchAmbCmd = [this, ambCmdPath, tempInputPath]()
-    {
-        if (m_state != State::Normalizing)
-        {
-            return;
-        }
-        emit logMessage(QStringLiteral("Запуск AMBCmd для обработки файла: ") + tempInputPath, LogCategory::APP);
-        emit progressUpdated(-1, QStringLiteral("Нормализация аудиофайла"));
-        m_runner->startProcess(ambCmdPath, {QStringLiteral("-a"), tempInputPath});
-    };
+    m_pendingAmbCmdPath = ambCmdPath;
+    m_pendingTempInputPath = tempInputPath;
 
     if (m_nugenLaunchDelayMs > 0)
     {
-        QTimer::singleShot(m_nugenLaunchDelayMs, this, launchAmbCmd);
+        m_nugenLaunchTimer->start(m_nugenLaunchDelayMs);
     }
     else
     {
-        launchAmbCmd();
+        emit logMessage(QStringLiteral("Запуск AMBCmd для обработки файла: ") + m_pendingTempInputPath,
+                        LogCategory::APP);
+        emit progressUpdated(-1, QStringLiteral("Нормализация аудиофайла"));
+        m_runner->startProcess(m_pendingAmbCmdPath, {QStringLiteral("-a"), m_pendingTempInputPath});
     }
 
     return true;
@@ -435,6 +462,10 @@ bool AudioProcessor::convertAudio(const QString& inputAudio, const QString& outp
 
 void AudioProcessor::onProcessFinished(int exitCode)
 {
+    if (m_runner != nullptr && m_runner->wasKilled())
+    {
+        return;
+    }
     if (m_state == State::Normalizing)
     {
         if (m_didLaunchNugen && m_manageNugenGui)
@@ -509,16 +540,26 @@ void AudioProcessor::onConversionProgress()
     }
 
     QTextStream in(&progressFile);
-    qint64 currentTimeUs = 0;
+    qint64 currentTimeUs = -1;
     while (!in.atEnd())
     {
         const QString line = in.readLine();
         if (line.startsWith(QStringLiteral("out_time_us=")))
         {
-            currentTimeUs = line.split(QLatin1Char('=')).last().toLongLong();
+            bool ok = false;
+            const qint64 val = line.split(QLatin1Char('=')).last().trimmed().toLongLong(&ok);
+            if (ok && val >= 0)
+            {
+                currentTimeUs = val;
+            }
         }
     }
     progressFile.close();
+
+    if (currentTimeUs < 0)
+    {
+        return;
+    }
 
     const qint64 totalDurationUs = static_cast<qint64>(m_sourceAudioDurationS * 1000000.0);
     if (totalDurationUs > 0)

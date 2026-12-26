@@ -60,6 +60,7 @@ private:
     double m_durationSec = 0.0;
     bool m_isExtracting = false;
     bool m_externalBusy = false;
+    bool m_wasCancelled = false;
     bool m_currentTaskIsMkvextract = false;
 
     struct ExtractionTask

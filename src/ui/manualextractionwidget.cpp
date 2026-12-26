@@ -413,9 +413,14 @@ void ManualExtractionWidget::onExtractClicked()
 
     if (isMkv)
     {
-        QString mkvextractExe = AppSettings::instance().mkvextractPath();
+        const QString mkvextractExe = AppSettings::instance().mkvextractPath();
         if (!mkvextractTracks.isEmpty())
         {
+            if (mkvextractExe.isEmpty() || !QFileInfo::exists(mkvextractExe))
+            {
+                emit logMessage(QStringLiteral("Ошибка: mkvextract.exe не найден."), LogCategory::APP, LogLevel::Error);
+                return;
+            }
             QStringList args;
             args << "tracks" << m_currentFile << mkvextractTracks;
             m_taskQueue.enqueue({mkvextractExe, args, "Извлечение дорожек..."});
@@ -423,6 +428,11 @@ void ManualExtractionWidget::onExtractClicked()
 
         if (!mkvextractAttach.isEmpty())
         {
+            if (mkvextractExe.isEmpty() || !QFileInfo::exists(mkvextractExe))
+            {
+                emit logMessage(QStringLiteral("Ошибка: mkvextract.exe не найден."), LogCategory::APP, LogLevel::Error);
+                return;
+            }
             QStringList args;
             args << "attachments" << m_currentFile << mkvextractAttach;
             m_taskQueue.enqueue({mkvextractExe, args, "Извлечение вложений..."});
@@ -430,7 +440,12 @@ void ManualExtractionWidget::onExtractClicked()
 
         if (!ffmpegArgs.isEmpty())
         {
-            QString ffmpegExe = AppSettings::instance().ffmpegPath();
+            const QString ffmpegExe = AppSettings::instance().ffmpegPath();
+            if (ffmpegExe.isEmpty() || !QFileInfo::exists(ffmpegExe))
+            {
+                emit logMessage(QStringLiteral("Ошибка: ffmpeg.exe не найден."), LogCategory::APP, LogLevel::Error);
+                return;
+            }
             m_taskQueue.enqueue({ffmpegExe, ffmpegArgs, "Извлечение аудио (ffmpeg)..."});
         }
     }
@@ -438,7 +453,12 @@ void ManualExtractionWidget::onExtractClicked()
     {
         if (!ffmpegArgs.isEmpty())
         {
-            QString ffmpegExe = AppSettings::instance().ffmpegPath();
+            const QString ffmpegExe = AppSettings::instance().ffmpegPath();
+            if (ffmpegExe.isEmpty() || !QFileInfo::exists(ffmpegExe))
+            {
+                emit logMessage(QStringLiteral("Ошибка: ffmpeg.exe не найден."), LogCategory::APP, LogLevel::Error);
+                return;
+            }
             m_taskQueue.enqueue({ffmpegExe, ffmpegArgs, "Извлечение дорожек (ffmpeg)..."});
         }
     }
@@ -451,6 +471,7 @@ void ManualExtractionWidget::onExtractClicked()
 
     ui->extractButton->setEnabled(false);
     ui->chapterTimingsButton->setEnabled(false);
+    m_wasCancelled = false;
     m_isExtracting = true;
     emit extractionStarted();
 
@@ -486,11 +507,21 @@ void ManualExtractionWidget::cancel()
     {
         m_mediaProbe->cancel();
     }
+    const bool wasExtracting = m_isExtracting;
+    m_wasCancelled = wasExtracting;
     m_taskQueue.clear();
     m_isExtracting = false;
     if (m_processManager)
     {
         m_processManager->killProcess();
+    }
+    if (wasExtracting)
+    {
+        ui->extractButton->setEnabled(!m_externalBusy && ui->tracksTree->topLevelItemCount() > 0);
+        ui->chapterTimingsButton->setEnabled(!m_currentFile.isEmpty());
+        emit logMessage("Извлечение отменено пользователем.", LogCategory::APP);
+        emit progressUpdated(0, "Отменено");
+        emit extractionFinished(false);
     }
 }
 
@@ -504,6 +535,11 @@ void ManualExtractionWidget::on_chapterTimingsButton_clicked()
 
 void ManualExtractionWidget::onProcessFinished(int exitCode)
 {
+    if (m_wasCancelled)
+    {
+        m_wasCancelled = false;
+        return;
+    }
     if (m_processManager != nullptr && m_processManager->wasKilled())
     {
         m_taskQueue.clear();

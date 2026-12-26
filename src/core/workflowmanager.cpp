@@ -240,7 +240,7 @@ void WorkflowManager::parseRssAndDownload(const QByteArray& rssData)
         if (xml.isStartElement() && xml.name().toString() == "item")
         {
             QString currentTitle, currentLink;
-            while (!(xml.isEndElement() && xml.name().toString() == "item"))
+            while (!xml.atEnd() && !xml.hasError() && !(xml.isEndElement() && xml.name().toString() == "item"))
             {
                 xml.readNext();
                 if (xml.isStartElement())
@@ -384,7 +384,14 @@ void WorkflowManager::onLoginFinished(QNetworkReply* reply)
 
         // Ждем 5 секунд, чтобы qBittorrent успел запуститься и инициализировать веб-сервер,
         // а затем пробуем залогиниться снова.
-        QTimer::singleShot(5000, this, &WorkflowManager::login);
+        QTimer::singleShot(5000, this,
+                           [this]()
+                           {
+                               if (!m_cancelled)
+                               {
+                                   login();
+                               }
+                           });
 
         reply->deleteLater();
         return; // Прерываем выполнение текущего слота, ждем ответа от нового вызова login()
@@ -777,8 +784,16 @@ void WorkflowManager::getTorrentFiles()
 
 void WorkflowManager::onTorrentFilesReceived(QNetworkReply* reply)
 {
+    if (m_cancelled)
+    {
+        reply->deleteLater();
+        return;
+    }
     if (reply->error() != QNetworkReply::NoError)
     {
+        emit logMessage("Ошибка сети при получении файлов торрента: " + reply->errorString(), LogCategory::QBITTORRENT,
+                        LogLevel::Error);
+        emit workflowAborted();
         reply->deleteLater();
         return;
     }
@@ -1049,43 +1064,63 @@ void WorkflowManager::extractTracks()
     m_processManager->startProcess(m_ffmpegPath, args);
 }
 
+void WorkflowManager::onBitrateCheckResponse(bool accepted, const QString& pass1, const QString& pass2)
+{
+    if (m_cancelled)
+    {
+        return;
+    }
+    if (m_activeRenderHelper)
+    {
+        m_activeRenderHelper->onDialogFinished(accepted, pass1, pass2);
+    }
+}
+
 void WorkflowManager::cancelOperation()
 {
+    if (m_cancelled)
+    {
+        return;
+    }
+    m_cancelled = true;
     emit logMessage("Получена команда на отмену операции...", LogCategory::APP);
+
+    if (m_progressTimer != nullptr && m_progressTimer->isActive())
+    {
+        m_progressTimer->stop();
+    }
+    if (m_hashFindTimer != nullptr && m_hashFindTimer->isActive())
+    {
+        m_hashFindTimer->stop();
+    }
+    if (m_didLaunchNugen)
+    {
+        AudioProcessor::terminateNugenAmbProcess();
+        m_didLaunchNugen = false;
+    }
+    if (m_activeRenderHelper)
+    {
+        m_activeRenderHelper->deleteLater();
+        m_activeRenderHelper.clear();
+    }
 
     if (m_processManager != nullptr)
     {
         m_processManager->killProcess();
     }
-    switch (m_currentStep)
-    {
-    case Step::Polling:
-    case Step::AddingTorrent:
-        // Если мы скачиваем торрент, просто останавливаем таймеры и завершаем работу.
-        // Мы не можем "отменить" скачивание в qBittorrent, но мы можем прекратить его отслеживать.
-        emit logMessage("Отслеживание торрента прервано пользователем.", LogCategory::APP);
-        if ((m_progressTimer != nullptr) && m_progressTimer->isActive())
-        {
-            m_progressTimer->stop();
-        }
-        if ((m_hashFindTimer != nullptr) && m_hashFindTimer->isActive())
-        {
-            m_hashFindTimer->stop();
-        }
-        emit workflowAborted();
-        break;
 
-    default:
-        break;
-    }
+    emit logMessage("Операция отменена пользователем.", LogCategory::APP);
+    emit workflowAborted();
 }
 
 void WorkflowManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    if ((m_processManager != nullptr) && m_processManager->wasKilled())
+    if (m_cancelled || ((m_processManager != nullptr) && m_processManager->wasKilled()))
     {
-        emit logMessage("Операция успешно отменена пользователем.", LogCategory::APP);
-        emit workflowAborted();
+        if (m_progressTimer != nullptr && m_progressTimer->isActive())
+        {
+            m_progressTimer->stop();
+        }
         return;
     }
 
@@ -1266,6 +1301,7 @@ void WorkflowManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
         {
             emit logMessage("Рендер MP4 успешно завершен (один проход).", LogCategory::APP);
             RenderHelper* helper = new RenderHelper(m_renderPreset, m_tempVideoMp4Path, m_processManager, this);
+            m_activeRenderHelper = helper;
             connect(helper, &RenderHelper::logMessage, this, &WorkflowManager::logMessage);
             connect(helper, &RenderHelper::finished, this, &WorkflowManager::onBitrateCheckFinished);
             connect(helper, &RenderHelper::showDialogRequest, this, &WorkflowManager::bitrateCheckRequest);
@@ -1285,6 +1321,7 @@ void WorkflowManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
 
         emit logMessage("Второй проход и рендер MP4 успешно завершены.", LogCategory::APP);
         RenderHelper* helper = new RenderHelper(m_renderPreset, m_tempVideoMp4Path, m_processManager, this);
+        m_activeRenderHelper = helper;
         connect(helper, &RenderHelper::logMessage, this, &WorkflowManager::logMessage);
         connect(helper, &RenderHelper::finished, this, &WorkflowManager::onBitrateCheckFinished);
         connect(helper, &RenderHelper::showDialogRequest, this, &WorkflowManager::bitrateCheckRequest);
@@ -1421,6 +1458,10 @@ void WorkflowManager::audioPreparation()
     QTimer::singleShot(3000, this,
                        [this, ambCmdPath, tempInputPath]()
                        {
+                           if (m_cancelled)
+                           {
+                               return;
+                           }
                            emit logMessage("Запуск AMBCmd для обработки файла: " + tempInputPath, LogCategory::APP);
                            m_processManager->startProcess(ambCmdPath, {"-a", tempInputPath});
                            emit progressUpdated(-1, "Нормализация аудиофайла");
@@ -1747,8 +1788,8 @@ void WorkflowManager::renderMp4()
         return;
     }
 
-    m_outputMp4Path = m_finalMkvPath;
-    m_outputMp4Path.replace(".mkv", ".mp4");
+    const QFileInfo mkvInfo(m_finalMkvPath);
+    m_outputMp4Path = QDir(mkvInfo.absolutePath()).filePath(mkvInfo.completeBaseName() + QStringLiteral(".mp4"));
     m_tempVideoMp4Path = QDir(QFileInfo(m_outputMp4Path).absolutePath())
                              .filePath(QFileInfo(m_outputMp4Path).completeBaseName() + "_temp_video.mp4");
     m_tempAudioForMp4Path = QDir(QFileInfo(m_outputMp4Path).absolutePath())
@@ -2841,7 +2882,7 @@ QString WorkflowManager::handleUserFile(const QString& sourcePath, const QString
     QString finalName = newName.isEmpty() ? sourceInfo.fileName() : newName;
     QFileInfo destInfo(QDir(destDir), finalName);
 
-    if (sourceInfo.absoluteFilePath() == destInfo.absoluteFilePath())
+    if (sourceInfo == destInfo)
     {
         return sourceInfo.absoluteFilePath();
     }

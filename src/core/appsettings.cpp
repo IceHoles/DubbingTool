@@ -78,6 +78,8 @@ void AppSettings::load()
     m_mkvmergePath = loadToolPath(settings, "paths/mkvmerge", "mkvmerge.exe");
     m_mkvextractPath = loadToolPath(settings, "paths/mkvextract", "mkvextract.exe");
     m_ffmpegPath = loadToolPath(settings, "paths/ffmpeg", "ffmpeg.exe");
+    m_aacAtCodecChecked = false;
+    m_hasAacAtCodec = false;
     m_qbittorrentPath = loadToolPath(settings, "paths/qbittorrent", "qbittorrent.exe");
     m_mp4boxPath = loadToolPath(settings, "paths/mp4box", "mp4box.exe");
     m_nugenAmbPath = settings.value("paths/nugenAmb", "").toString();
@@ -99,6 +101,20 @@ void AppSettings::load()
         m_renderPresets.append(preset);
     }
     settings.endArray();
+
+    m_enabledLogCategories.clear();
+    QVariantList enabledCategoriesInts = settings.value("logging/enabledCategories").toList();
+    if (enabledCategoriesInts.isEmpty())
+    {
+        m_enabledLogCategories.insert(LogCategory::APP);
+    }
+    else
+    {
+        for (const QVariant& val : enabledCategoriesInts)
+        {
+            m_enabledLogCategories.insert(static_cast<LogCategory>(val.toInt()));
+        }
+    }
 
     if (m_renderPresets.isEmpty())
     {
@@ -135,20 +151,6 @@ void AppSettings::load()
             {
                 save();
             }
-        }
-    }
-
-    m_enabledLogCategories.clear();
-    QVariantList enabledCategoriesInts = settings.value("logging/enabledCategories").toList();
-    if (enabledCategoriesInts.isEmpty())
-    {
-        m_enabledLogCategories.insert(LogCategory::APP);
-    }
-    else
-    {
-        for (const QVariant& val : enabledCategoriesInts)
-        {
-            m_enabledLogCategories.insert(static_cast<LogCategory>(val.toInt()));
         }
     }
 }
@@ -308,7 +310,12 @@ QString AppSettings::ffmpegPath() const
 }
 void AppSettings::setFfmpegPath(const QString& path)
 {
-    m_ffmpegPath = path;
+    if (m_ffmpegPath != path)
+    {
+        m_ffmpegPath = path;
+        m_aacAtCodecChecked = false;
+        m_hasAacAtCodec = false;
+    }
 }
 
 QString AppSettings::ffprobePath() const
@@ -435,6 +442,11 @@ bool AppSettings::hasAacAtCodec() const
             {
                 QString output = process.readAllStandardOutput();
                 m_hasAacAtCodec = output.contains("aac_at");
+            }
+            else
+            {
+                process.kill();
+                process.waitForFinished(1000);
             }
         }
     }

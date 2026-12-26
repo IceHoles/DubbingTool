@@ -8,6 +8,7 @@ ProcessManager::ProcessManager(QObject* parent) : IProcessRunner{parent}
 
 ProcessManager::~ProcessManager()
 {
+    m_destroying = true;
     killActiveProcesses();
 }
 
@@ -56,22 +57,45 @@ void ProcessManager::startProcess(const QString& program, const QStringList& arg
     connect(newProcess, &QProcess::errorOccurred, this,
             [this](QProcess::ProcessError error)
             {
-                Q_UNUSED(error);
                 QProcess* p = qobject_cast<QProcess*>(sender());
-                emit processError("Не удалось запустить процесс: " + p->errorString());
+                if (p == nullptr)
+                {
+                    return;
+                }
+                if (!m_destroying)
+                {
+                    emit processError("Не удалось запустить процесс: " + p->errorString());
+                }
+                if (error == QProcess::FailedToStart)
+                {
+                    m_activeProcesses.removeOne(p);
+                    m_stdoutBuffers.remove(p);
+                    m_stderrBuffers.remove(p);
+                    p->deleteLater();
+                    if (!m_destroying)
+                    {
+                        emit processFinished(-1, QProcess::CrashExit);
+                    }
+                }
             });
 
-    // Когда процесс завершается, отправляем сигнал и удаляем его из нашего списка
+    // Когда процесс завершается, очищаем состояние и отправляем сигнал
     connect(newProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, newProcess](int exitCode, QProcess::ExitStatus exitStatus)
             {
-                flushProcessBuffers(newProcess);
-                emit processOutput(QString("Процесс (асинхронный) завершен с кодом %1.").arg(exitCode));
-                emit processFinished(exitCode, exitStatus);
+                if (!m_destroying)
+                {
+                    flushProcessBuffers(newProcess);
+                }
                 m_activeProcesses.removeOne(newProcess);
                 m_stdoutBuffers.remove(newProcess);
                 m_stderrBuffers.remove(newProcess);
                 newProcess->deleteLater();
+                if (!m_destroying)
+                {
+                    emit processOutput(QString("Процесс (асинхронный) завершен с кодом %1.").arg(exitCode));
+                    emit processFinished(exitCode, exitStatus);
+                }
             });
 
     newProcess->start(program, arguments);
@@ -92,8 +116,17 @@ bool ProcessManager::executeAndWait(const QString& program, const QStringList& a
 
     if (!syncProcess.waitForFinished(timeoutMs))
     {
-        emit processError("Процесс '" + program + "' не завершился за " + QString::number(timeoutMs) +
-                          " мс (timeout).");
+        if (syncProcess.error() == QProcess::FailedToStart)
+        {
+            emit processError("Не удалось запустить процесс '" + program + "': " + syncProcess.errorString());
+        }
+        else
+        {
+            syncProcess.kill();
+            syncProcess.waitForFinished(1000);
+            emit processError("Процесс '" + program + "' не завершился за " + QString::number(timeoutMs) +
+                              " мс (timeout).");
+        }
         m_workingDir.clear();
         return false;
     }
@@ -134,7 +167,11 @@ void ProcessManager::killActiveProcesses()
 
     m_wasKilled = true;
 
-    emit processOutput(QString("Принудительное завершение %1 дочерних процессов...").arg(m_activeProcesses.count()));
+    if (!m_destroying)
+    {
+        emit processOutput(
+            QString("Принудительное завершение %1 дочерних процессов...").arg(m_activeProcesses.count()));
+    }
 
     // Копируем список, так как он может изменяться во время итерации
     QList<QProcess*> processesToKill = m_activeProcesses;
@@ -142,12 +179,23 @@ void ProcessManager::killActiveProcesses()
 
     for (QProcess* process : processesToKill)
     {
-        if (process && process->state() == QProcess::Running)
+        if (!process)
+        {
+            continue;
+        }
+        if (m_destroying)
+        {
+            process->disconnect(this);
+            m_stdoutBuffers.remove(process);
+            m_stderrBuffers.remove(process);
+        }
+        if (process->state() != QProcess::NotRunning)
         {
             process->terminate();
             if (!process->waitForFinished(500))
             {
                 process->kill();
+                process->waitForFinished(1000);
             }
         }
     }
@@ -176,8 +224,8 @@ void ProcessManager::onReadyReadStandardError()
 
 void ProcessManager::emitBufferedLines(QProcess* process, const QByteArray& chunk, bool isStdErr)
 {
-    QString& buffer = isStdErr ? m_stderrBuffers[process] : m_stdoutBuffers[process];
-    QString incoming = QString::fromUtf8(chunk);
+    QByteArray& buffer = isStdErr ? m_stderrBuffers[process] : m_stdoutBuffers[process];
+    QByteArray incoming = chunk;
     incoming.replace("\r\n", "\n");
     incoming.replace('\r', '\n');
     buffer += incoming;
@@ -185,10 +233,11 @@ void ProcessManager::emitBufferedLines(QProcess* process, const QByteArray& chun
     qsizetype lineEnd = buffer.indexOf('\n');
     while (lineEnd >= 0)
     {
-        QString line = buffer.left(lineEnd);
+        const QByteArray rawLine = buffer.left(lineEnd);
         buffer.remove(0, lineEnd + 1);
-        if (!line.isEmpty())
+        if (!rawLine.isEmpty())
         {
+            const QString line = QString::fromUtf8(rawLine);
             if (isStdErr)
             {
                 emit processStdErr(line);
@@ -204,13 +253,13 @@ void ProcessManager::emitBufferedLines(QProcess* process, const QByteArray& chun
 
 void ProcessManager::flushProcessBuffers(QProcess* process)
 {
-    auto flushOne = [&](QHash<QProcess*, QString>& map, bool isStdErr)
+    auto flushOne = [&](QHash<QProcess*, QByteArray>& map, bool isStdErr)
     {
         if (!map.contains(process))
         {
             return;
         }
-        const QString tail = map.value(process);
+        const QString tail = QString::fromUtf8(map.value(process));
         if (!tail.trimmed().isEmpty())
         {
             if (isStdErr)

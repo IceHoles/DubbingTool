@@ -104,6 +104,7 @@ void ReleaseTemplate::read(const QJsonObject& json)
 {
     releaseTags.clear();
     cast.clear();
+    signStyles.clear();
     uploadUrls.clear();
     templateName = json["templateName"].toString();
     seriesTitle = json["seriesTitle"].toString();
@@ -147,7 +148,7 @@ void ReleaseTemplate::read(const QJsonObject& json)
     QString typeStr = json["voiceoverType"].toString("Dubbing");
     voiceoverType = (typeStr == "Voiceover") ? VoiceoverType::Voiceover : VoiceoverType::Dubbing;
 
-    renderPresetName = json["renderPresetName"].toString("NVIDIA (HEVC NVENC)");
+    renderPresetName = json["renderPresetName"].toString(QStringLiteral("NVIDIA (hevc_nvenc, 1-проход)"));
     sourceHasSubtitles = json["sourceHasSubtitles"].toBool(true);
     seriesTitleForPost = json["seriesTitleForPost"].toString();
     totalEpisodes = json["totalEpisodes"].toInt();
@@ -157,6 +158,12 @@ void ReleaseTemplate::read(const QJsonObject& json)
     for (const QJsonValue& value : castArray)
     {
         cast.append(value.toString());
+    }
+
+    const QJsonArray signStylesArray = json["signStyles"].toArray();
+    for (const QJsonValue& value : signStylesArray)
+    {
+        signStyles.append(value.toString());
     }
 
     substitutions.clear();
@@ -256,7 +263,6 @@ void ReleaseTemplate::write(QJsonObject& json) const
 
     json["renderPresetName"] = renderPresetName;
     json["sourceHasSubtitles"] = sourceHasSubtitles;
-    json["isCustomTranslation"] = isCustomTranslation;
     json["seriesTitleForPost"] = seriesTitleForPost;
     json["totalEpisodes"] = totalEpisodes;
     json["posterPath"] = posterPath;
