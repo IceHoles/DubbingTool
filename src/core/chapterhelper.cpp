@@ -499,6 +499,18 @@ QList<ChapterTimingSeconds> ChapterHelper::buildChapterTimingSeconds(const QList
     return out;
 }
 
+QString ChapterHelper::formatTimingHms(int totalSeconds)
+{
+    const int clamped = std::max(0, totalSeconds);
+    const int hours = clamped / 3600;
+    const int minutes = (clamped % 3600) / 60;
+    const int seconds = clamped % 60;
+    return QStringLiteral("%1:%2:%3")
+        .arg(hours, 2, 10, QLatin1Char('0'))
+        .arg(minutes, 2, 10, QLatin1Char('0'))
+        .arg(seconds, 2, 10, QLatin1Char('0'));
+}
+
 bool ChapterHelper::writeMatroskaChapterXml(const QList<ChapterMarker>& chapters, const QString& outPath)
 {
     if (chapters.isEmpty())

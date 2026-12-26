@@ -44,6 +44,9 @@ QList<ChapterMarker> parseFfprobeChaptersJson(const QByteArray& json);
 /// Build second-based ranges from chapter starts.
 QList<ChapterTimingSeconds> buildChapterTimingSeconds(const QList<ChapterMarker>& chapters, qint64 durationNs = 0);
 
+/// Format seconds as zero-padded HH:MM:SS (negative values clamped to 0).
+QString formatTimingHms(int totalSeconds);
+
 /// Write XML suitable for mkvmerge --chapters
 bool writeMatroskaChapterXml(const QList<ChapterMarker>& chapters, const QString& outPath);
 

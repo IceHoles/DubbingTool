@@ -37,7 +37,7 @@ PublicationWidget::PublicationWidget(QWidget* parent) : QWidget(parent), ui(new 
 {
     ui->setupUi(this);
 
-    m_chapterTimingsGroup = new QGroupBox(QStringLiteral("Тайминги глав (секунды)"), this);
+    m_chapterTimingsGroup = new QGroupBox(QStringLiteral("Тайминги глав (ЧЧ:ММ:СС)"), this);
     m_chapterRowsLayout = new QVBoxLayout();
     m_chapterRowsLayout->setContentsMargins(6, 6, 6, 6);
     m_chapterRowsLayout->setSpacing(6);
@@ -182,22 +182,25 @@ void PublicationWidget::rebuildChapterRows()
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(6);
 
+        const QString startText = ChapterHelper::formatTimingHms(row.startSeconds);
+        const QString endText = ChapterHelper::formatTimingHms(row.endSeconds);
+
         auto* titleLabel = new QLabel(row.title.isEmpty() ? QStringLiteral("Chapter") : row.title, line);
-        auto* startValueLabel = new QLabel(QString::number(row.startSeconds), line);
-        auto* endValueLabel = new QLabel(QString::number(row.endSeconds), line);
+        auto* startValueLabel = new QLabel(startText, line);
+        auto* endValueLabel = new QLabel(endText, line);
         auto* copyStartButton = new QPushButton(QStringLiteral("Копировать"), line);
         auto* copyEndButton = new QPushButton(QStringLiteral("Копировать"), line);
 
         connect(copyStartButton, &QPushButton::clicked, this,
-                [this, row]()
+                [this, row, startText]()
                 {
-                    QApplication::clipboard()->setText(QString::number(row.startSeconds));
+                    QApplication::clipboard()->setText(startText);
                     emit logMessage(QStringLiteral("Скопировано начало главы '%1'.").arg(row.title), LogCategory::APP);
                 });
         connect(copyEndButton, &QPushButton::clicked, this,
-                [this, row]()
+                [this, row, endText]()
                 {
-                    QApplication::clipboard()->setText(QString::number(row.endSeconds));
+                    QApplication::clipboard()->setText(endText);
                     emit logMessage(QStringLiteral("Скопирован конец главы '%1'.").arg(row.title), LogCategory::APP);
                 });
 

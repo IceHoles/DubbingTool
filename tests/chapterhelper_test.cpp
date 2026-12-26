@@ -21,6 +21,7 @@ private slots:
     void testParseFfprobeChaptersJson_fixture();
     void testParseMatroskaChapterXmlFile_missingFile();
     void testBuildChapterTimingSeconds();
+    void testFormatTimingHms();
     void testWriteMatroskaChapterXml_roundTrip();
     void testWriteFfmetadata_containsMarkers();
     void testWriteOgmChapterText_format();
@@ -95,6 +96,19 @@ void ChapterHelperTest::testBuildChapterTimingSeconds()
     QCOMPARE(rows.at(0).title, QStringLiteral("A"));
     QCOMPARE(rows.at(1).title, QStringLiteral("B"));
     QVERIFY(rows.at(1).endSeconds >= rows.at(1).startSeconds);
+}
+
+void ChapterHelperTest::testFormatTimingHms()
+{
+    QCOMPARE(ChapterHelper::formatTimingHms(0), QStringLiteral("00:00:00"));
+    QCOMPARE(ChapterHelper::formatTimingHms(-5), QStringLiteral("00:00:00"));
+    QCOMPARE(ChapterHelper::formatTimingHms(59), QStringLiteral("00:00:59"));
+    QCOMPARE(ChapterHelper::formatTimingHms(60), QStringLiteral("00:01:00"));
+    QCOMPARE(ChapterHelper::formatTimingHms(90), QStringLiteral("00:01:30"));
+    QCOMPARE(ChapterHelper::formatTimingHms(3599), QStringLiteral("00:59:59"));
+    QCOMPARE(ChapterHelper::formatTimingHms(3600), QStringLiteral("01:00:00"));
+    QCOMPARE(ChapterHelper::formatTimingHms(3661), QStringLiteral("01:01:01"));
+    QCOMPARE(ChapterHelper::formatTimingHms(7325), QStringLiteral("02:02:05"));
 }
 
 void ChapterHelperTest::testWriteMatroskaChapterXml_roundTrip()

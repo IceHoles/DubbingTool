@@ -38,22 +38,25 @@ ChapterTimingsDialog::ChapterTimingsDialog(const QList<ChapterTimingSeconds>& ti
             lineLayout->setContentsMargins(0, 0, 0, 0);
             lineLayout->setSpacing(4);
 
+            const QString startText = ChapterHelper::formatTimingHms(row.startSeconds);
+            const QString endText = ChapterHelper::formatTimingHms(row.endSeconds);
+
             auto* titleLabel = new QLabel(row.title.isEmpty() ? QStringLiteral("Chapter") : row.title, line);
-            auto* startValueLabel = new QLabel(QString::number(row.startSeconds), line);
-            auto* endValueLabel = new QLabel(QString::number(row.endSeconds), line);
+            auto* startValueLabel = new QLabel(startText, line);
+            auto* endValueLabel = new QLabel(endText, line);
             auto* copyStartButton = new QPushButton(QStringLiteral("Копировать"), line);
             auto* copyEndButton = new QPushButton(QStringLiteral("Копировать"), line);
             titleLabel->setMinimumWidth(160);
             titleLabel->setMaximumWidth(260);
-            startValueLabel->setMinimumWidth(45);
-            endValueLabel->setMinimumWidth(45);
+            startValueLabel->setMinimumWidth(65);
+            endValueLabel->setMinimumWidth(65);
             copyStartButton->setMinimumWidth(95);
             copyEndButton->setMinimumWidth(95);
 
             connect(copyStartButton, &QPushButton::clicked, this,
-                    [row]() { QApplication::clipboard()->setText(QString::number(row.startSeconds)); });
+                    [startText]() { QApplication::clipboard()->setText(startText); });
             connect(copyEndButton, &QPushButton::clicked, this,
-                    [row]() { QApplication::clipboard()->setText(QString::number(row.endSeconds)); });
+                    [endText]() { QApplication::clipboard()->setText(endText); });
 
             lineLayout->addWidget(titleLabel, 0);
             lineLayout->addWidget(new QLabel(QStringLiteral("Начало:"), line));
