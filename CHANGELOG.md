@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.1.1] - 2026-12-26
 
+### Changed
+- **Вкладка «Ручной рендер» скрыта по умолчанию:** как и «Автоматический режим» и «Публикация», теперь включается через меню `Вид → Показать «Ручной рендер»` (сохраняется в `ui/showManualRenderTab`).
+
 ### Fixed
 - **CI `clang-tidy`:** добавлен `--extra-arg=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH` для совместимости MSVC 14.52 STL с LLVM 21.1.8 на `windows-latest`.
 - **Жизненный цикл процессов и потоков (`ProcessManager`, `MainWindow`, воркеры):**

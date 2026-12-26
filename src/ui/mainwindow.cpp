@@ -246,17 +246,27 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
     const bool showAuto = settings.value("ui/showAutoModeTab", false).toBool();
     showAutoAction->setChecked(showAuto);
 
+    QAction* showRenderAction = viewMenu->addAction("Показать «Ручной рендер»");
+    showRenderAction->setCheckable(true);
+    const bool showRender = settings.value("ui/showManualRenderTab", false).toBool();
+    showRenderAction->setChecked(showRender);
+
     QAction* showPubAction = viewMenu->addAction("Показать «Публикация»");
     showPubAction->setCheckable(true);
     const bool showPub = settings.value("ui/showPublicationTab", false).toBool();
     showPubAction->setChecked(showPub);
 
-    auto updateTabsVisibility = [this](bool autoVis, bool pubVis)
+    auto updateTabsVisibility = [this](bool autoVis, bool renderVis, bool pubVis)
     {
         int autoIdx = ui->mainTabWidget->indexOf(ui->autoModeTab);
         if (autoIdx >= 0)
         {
             ui->mainTabWidget->setTabVisible(autoIdx, autoVis);
+        }
+        int renderIdx = ui->mainTabWidget->indexOf(ui->renderTab);
+        if (renderIdx >= 0)
+        {
+            ui->mainTabWidget->setTabVisible(renderIdx, renderVis);
         }
         int pubIdx = ui->mainTabWidget->indexOf(m_publicationWidget);
         if (pubIdx >= 0)
@@ -265,22 +275,30 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         }
     };
 
-    updateTabsVisibility(showAuto, showPub);
+    updateTabsVisibility(showAuto, showRender, showPub);
 
     connect(showAutoAction, &QAction::toggled, this,
-            [updateTabsVisibility, showPubAction](bool checked)
+            [updateTabsVisibility, showRenderAction, showPubAction](bool checked)
             {
                 QSettings s;
                 s.setValue("ui/showAutoModeTab", checked);
-                updateTabsVisibility(checked, showPubAction->isChecked());
+                updateTabsVisibility(checked, showRenderAction->isChecked(), showPubAction->isChecked());
+            });
+
+    connect(showRenderAction, &QAction::toggled, this,
+            [updateTabsVisibility, showAutoAction, showPubAction](bool checked)
+            {
+                QSettings s;
+                s.setValue("ui/showManualRenderTab", checked);
+                updateTabsVisibility(showAutoAction->isChecked(), checked, showPubAction->isChecked());
             });
 
     connect(showPubAction, &QAction::toggled, this,
-            [updateTabsVisibility, showAutoAction](bool checked)
+            [updateTabsVisibility, showAutoAction, showRenderAction](bool checked)
             {
                 QSettings s;
                 s.setValue("ui/showPublicationTab", checked);
-                updateTabsVisibility(showAutoAction->isChecked(), checked);
+                updateTabsVisibility(showAutoAction->isChecked(), showRenderAction->isChecked(), checked);
             });
 
     if (!showAuto)
