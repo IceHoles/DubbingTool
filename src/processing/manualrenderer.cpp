@@ -350,7 +350,7 @@ void ManualRenderer::runStep()
     {
         program = AppSettings::instance().mp4boxPath();
         // Используем relative имена и workingDirectory, чтобы '#' в родительской папке не ломал -add
-        if (!m_outputBaseDir.isEmpty())
+        if (m_processRunner != nullptr && !m_outputBaseDir.isEmpty())
         {
             m_processRunner->setWorkingDirectory(m_outputBaseDir);
         }
@@ -583,7 +583,7 @@ QList<ChapterMarker> ManualRenderer::prepareChapters()
                                           QStringLiteral("json"),
                                           QStringLiteral("-i"),
                                           m_actualInputMkv};
-                if (m_processRunner->executeAndWait(ffprobePath, args, json))
+                if (m_processRunner != nullptr && m_processRunner->executeAndWait(ffprobePath, args, json))
                 {
                     markers = ChapterHelper::parseFfprobeChaptersJson(json);
                 }

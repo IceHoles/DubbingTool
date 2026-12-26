@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-26
+
+### Fixed
+- **CI `clang-tidy`:** добавлен `--extra-arg=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH` для совместимости MSVC 14.52 STL с LLVM 21.1.8 на `windows-latest`.
+- **Жизненный цикл процессов и потоков (`ProcessManager`, `MainWindow`, воркеры):**
+  - Устранён гарантированный 5-секундный deadlock и небезопасный `QThread::terminate()` в `MainWindow::closeEvent()` (`Qt::DirectConnection` терминальных сигналов на `thread->quit()`).
+  - Устранён cross-thread data race (`findChild<RenderHelper*>()`) — ответ диалога проверки битрейта передаётся через сигнал `bitrateCheckResponded`.
+  - Исправлены обработка `QProcess::FailedToStart`, порядок очистки перед `emit processFinished`, остановка процессов в состоянии `Starting`, `kill() + waitForFinished(1000)` при таймаутах, флаг `m_destroying` и побайтовая буферизация UTF-8 (кириллица не бьётся на границе чанков ОС).
+  - Надёжная отмена без зависания UI в `ManualExtractionWidget`, `ManualAssembler`, `ManualRenderer` (включая диалог `RerenderDialog`), `AudioProcessor` (отменяемый таймер NUGEN, `m_state = Idle` до `kill`, очистка `temp_audio_for_nugen*.wav`, защита от `out_time_us=N/A`) и `WorkflowManager` (защита бесконечного цикла в RSS XML, регистронезависимый `handleUserFile()`, обработка сетевых ошибок, санитизация `/` и `\`, безопасная замена `.mkv` → `.mp4`).
+- **Защита данных и настройки (`AppSettings`, `ReleaseTemplate`, `ChapterHelper`):**
+  - `AppSettings::load()` читает `logging/enabledCategories` до любого `save()`, сбрасывает кэш `hasAacAtCodec()` при смене `ffmpeg`, инициализирует поля в конструкторе.
+  - `ReleaseTemplate::read()` восстанавливает `signStyles`, согласованы дефолты `useOriginalAudio` и `renderPresetName`, удалён дубль `isCustomTranslation`.
+  - `ChapterHelper::applyChaptersToMp4()` использует безопасный backup-swap (без потери финального MP4 при сбое переименования), `-map 0:a?`, таймаут `300000` мс, сортировку глав, очистку `ffmeta`/`strip`, санитизацию `\r`/`\n` и Qt 6.8 `doc.setContent(data)`.
+- **Ручная сборка, рендер, TVOЁ, ASS → SRT, FontFinder, MediaProbe:**
+  - `ManualRenderer`: защита `MP4Box` от `#` в путях и именах файлов (`workingDirectory` + относительные имена), копирование внешних субтитров с апострофами `'` в `dt_temp_ext_subs.<ext>`, извлечение встроенных шрифтов MKV для internal hardsub (`:fontsdir='dt_temp_fonts'`), главы из входных `.mp4` через `ffprobe`, принудительный `320k` для любого расположения `-b:a`, удаление `x265_2pass.log*` и корректный прогресс на `AudioPass`.
+  - `ManualAssembler` / `ManualAssemblyWidget` / `TrackSelectorDialog`: пропуск конвертации при пустом русском аудио, проверка кодека `.mka`, очистка `chapters_*_ma.xml`, различие «Не использовать звук» и закрытия по `Esc`/`X`, исправленный Drag&Drop для TVOЁ и повторных серий.
+  - `ManualRenderWidget`: `editingFinished` для `inputMkvPathEdit`, корректное состояние при ошибке `MediaProbe`, `trimmed()`, блокировка drop во время рендера, сохранение `reencodeAudioAac` при закрытии окна.
+  - `AssProcessor` / `StyleSelectorDialog`: правильный порядок закрывающих тегов `<b><i>...</i></b>`, хронологическая сортировка SRT, устойчивый парсинг `[V4+ Styles]`, регистронезависимая проверка `НАДПИСЬ`, точные доли секунды, `{}`/`\h`, слияние стилей и проверка записи в `processFromTwoSources()`.
+  - `FontFinder` (COM-утечки, автообновление системной коллекции шрифтов, `completeBaseName()`), `MediaProbe` (`container.recognized` и `errors`), `ManualExtractionWidget` (санитизация `att.fileName`, регистронезависимые расширения шрифтов, точные доли секунды, guards в `dropEvent()`).
+- **Посты, шаблоны, диалоги и тесты:**
+  - `PostGenerator` (реальное HTML-экранирование `&amp;`/`&lt;`/`&gt;`, regex ссылок с `[...]`, сохранение одиночных `_`, разделение `звукорежиссёр эпизода/записи`, защита от перекрытия спанов).
+  - `TelegramFormatter` (удалено дублирование тегов, защита от перекрытий и от некорректного `size` в `parseTelegramTagsBinary()`).
+  - `TemplateEditor` / `MainWindow` (`disableDraftAutosave()`, игнор dot-файлов, валидация `templateName` и безопасное переименование, защита встроенных шаблонов при открытом каталоге, null-check ячеек таблицы).
+  - `SettingsDialog` (запись пресетов только по OK, сохранение несохранённых правок полей), `SetupWizardDialog` (рабочий Skip qBittorrent, сохранение пресета 3-й страницы, отложенное применение до Finish), `MissingFilesDialog` (`Qt::UserRole`), `PublicationWidget` (`m_currentPosts.clear()`), чистка Qt-ворнингов и `.ui`.
+  - Расширены unit-тесты (`PostGenerator::generate()`, `ReleaseTemplate`, `TelegramFormatter`, `MediaProbe`, `ManualAssembler`, `AssProcessor::convertToSrt`, `ManualRenderer`, `FontFinder`).
+
 ## [1.1.0] - 2026-12-26
 
 ### Added
