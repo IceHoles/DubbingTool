@@ -198,13 +198,13 @@
      <item>
       <widget class="QCheckBox" name="reencodeAudioAac256CheckBox">
        <property name="toolTip">
-        <string>Принудительно пережимает аудиодорожку в AAC 2.0 320 kbps (через aac_at или aac), предотвращая рассинхрон.</string>
+        <string>По умолчанию готовый стерео AAC из MKV копируется напрямую (-c:a copy) без двойного пережатия и с полным сохранением праймера, а не-AAC / 5.1 / внешний WAV автоматически кодируются в AAC 2.0 320 kbps. Включите только для принудительного перекодирования уже готового AAC.</string>
        </property>
        <property name="text">
-        <string>Перекодировать аудио в AAC 2.0 320 kbps</string>
+        <string>Принудительно перекодировать даже готовый AAC 2.0 (иначе копировать без потерь)</string>
        </property>
        <property name="checked">
-        <bool>true</bool>
+        <bool>false</bool>
        </property>
       </widget>
      </item>

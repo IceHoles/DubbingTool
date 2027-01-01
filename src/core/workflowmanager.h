@@ -368,6 +368,7 @@ private:
     bool m_mp4AudioReady = false;
     QStringList m_renderAudioArgs;
     bool m_audioConversionNeedsSecondPass = false;
+    bool m_audioSecondPassCopyFromMka = false;
     QString m_audioConversionCurrentOutputPath;
 
     struct TrackInfo

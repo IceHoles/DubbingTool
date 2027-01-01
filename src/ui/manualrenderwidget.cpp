@@ -34,6 +34,7 @@ ManualRenderWidget::ManualRenderWidget(QWidget* parent) : QWidget(parent), ui(ne
                     return;
                 }
                 m_isProbing = false;
+                m_lastProbeResult = result;
                 ui->subtitleTrackComboBox->clear();
                 if (result.ok)
                 {
@@ -85,10 +86,7 @@ ManualRenderWidget::ManualRenderWidget(QWidget* parent) : QWidget(parent), ui(ne
     {
         ui->renderPresetComboBox->setCurrentText(lastPreset);
     }
-    const bool reencodeAudio = settings
-                                   .value(QStringLiteral("manualRender/reencodeAudioAac"),
-                                          settings.value(QStringLiteral("manualRender/reencodeAudioAac256"), true))
-                                   .toBool();
+    const bool reencodeAudio = settings.value(QStringLiteral("manualRender/forceReencodeAudioAac"), false).toBool();
     ui->reencodeAudioAac256CheckBox->setChecked(reencodeAudio);
     connect(ui->hardsubCheckBox, &QCheckBox::toggled, this, &ManualRenderWidget::updateHardsubOptions);
     connect(ui->internalSubsRadio, &QRadioButton::toggled, this, &ManualRenderWidget::updateHardsubOptions);
@@ -306,7 +304,9 @@ void ManualRenderWidget::on_renderButton_clicked()
         QMessageBox::information(this, "Анализ файла", "Подождите секунду, идёт анализ субтитров входного файла.");
         return;
     }
-    if (ui->inputMkvPathEdit->text().trimmed().isEmpty() || ui->outputMp4PathEdit->text().trimmed().isEmpty())
+    const QString inputPath = ui->inputMkvPathEdit->text().trimmed();
+    const QString outputPath = ui->outputMp4PathEdit->text().trimmed();
+    if (inputPath.isEmpty() || outputPath.isEmpty())
     {
         QMessageBox::warning(this, "Ошибка", "Необходимо указать входной и выходной файлы.");
         return;
@@ -324,9 +324,105 @@ void ManualRenderWidget::on_renderButton_clicked()
         return;
     }
 
+    const QFileInfo outInfo(outputPath);
+    const QString outClean = QDir::cleanPath(outInfo.absoluteFilePath());
+    const QString externalAudioPath = ui->externalAudioPathEdit->text().trimmed();
+    const QString externalSubsPath = ui->externalSubsPathEdit->text().trimmed();
+    const QString chaptersExtPath = ui->chaptersExternalPathManualEdit->text().trimmed();
+    for (const QString& inCandidate : {inputPath, externalAudioPath, externalSubsPath, chaptersExtPath})
+    {
+        if (inCandidate.isEmpty())
+        {
+            continue;
+        }
+        const QFileInfo inInfo(inCandidate);
+        const QString inClean = QDir::cleanPath(inInfo.absoluteFilePath());
+        if (outClean.compare(inClean, Qt::CaseInsensitive) == 0 ||
+            (outInfo.exists() && inInfo.exists() && outInfo == inInfo))
+        {
+            QMessageBox::critical(
+                this, QStringLiteral("Ошибка пути сохранения"),
+                QStringLiteral("Выходной MP4 совпадает с одним из входных файлов:\n%1\n\nПерезапись исходного файла "
+                               "запрещена. Укажите другое имя выходного файла.")
+                    .arg(QDir::toNativeSeparators(inCandidate)));
+            return;
+        }
+    }
+
+    QStringList primerWarnings;
+    if (!externalAudioPath.isEmpty())
+    {
+        if (externalAudioPath.endsWith(QLatin1String(".aac"), Qt::CaseInsensitive))
+        {
+            primerWarnings.append(
+                QStringLiteral("• Внешний аудиофайл указан в голом формате ADTS (.aac): «%1».\n"
+                               "  Формат .aac не хранит тег праймера кодировщика (Edit List / CodecDelay), поэтому "
+                               "звук в MP4 будет отставать на ~21–44 мс и подвергнется повторному сжатию. "
+                               "Рекомендуется использовать исходный .wav / .flac.")
+                    .arg(QFileInfo(externalAudioPath).fileName()));
+        }
+    }
+    else if (m_lastProbeResult.ok && !m_lastProbeResult.audioTracks.isEmpty() &&
+             (inputPath.endsWith(QLatin1String(".mkv"), Qt::CaseInsensitive) ||
+              inputPath.endsWith(QLatin1String(".mka"), Qt::CaseInsensitive)))
+    {
+        const MediaTrackInfo* targetTrack = nullptr;
+        for (const MediaTrackInfo& t : m_lastProbeResult.audioTracks)
+        {
+            if (t.language.compare(QLatin1String("rus"), Qt::CaseInsensitive) == 0 ||
+                t.language.compare(QLatin1String("ru"), Qt::CaseInsensitive) == 0)
+            {
+                targetTrack = &t;
+                break;
+            }
+        }
+        if (targetTrack == nullptr)
+        {
+            targetTrack = &m_lastProbeResult.audioTracks.first();
+        }
+        const bool isAac = targetTrack->codecId.startsWith(QLatin1String("A_AAC"), Qt::CaseInsensitive) ||
+                           targetTrack->codec.contains(QLatin1String("AAC"), Qt::CaseInsensitive);
+        if (isAac && targetTrack->codecDelayNs == 0 && targetTrack->minimumTimestampNs == 0)
+        {
+            primerWarnings.append(
+                QStringLiteral("• У AAC-дорожки #%1 во входном MKV отсутствует тег компенсации праймера "
+                               "(CodecDelay = 0).\n"
+                               "  Возможна задержка звука ~21–44 мс, унаследованная при сборке MKV. При наличии "
+                               "исходного .wav / .flac укажите его в поле «Внешнее аудио (WAV)».")
+                    .arg(targetTrack->id));
+        }
+    }
+
+    if (!primerWarnings.isEmpty())
+    {
+        const auto primerReply = QMessageBox::warning(
+            this, QStringLiteral("Предупреждение о задержке аудио (праймер)"),
+            QStringLiteral("Обнаружен риск рассинхрона аудио:\n\n%1\n\nПродолжить рендер всё равно?")
+                .arg(primerWarnings.join(QStringLiteral("\n\n"))),
+            QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (primerReply != QMessageBox::Ok)
+        {
+            return;
+        }
+    }
+
+    if (outInfo.exists())
+    {
+        const auto overwriteReply =
+            QMessageBox::warning(this, QStringLiteral("Подтверждение перезаписи"),
+                                 QStringLiteral("Файл уже существует:\n%1\n\nПерезаписать существующий файл?")
+                                     .arg(QDir::toNativeSeparators(outInfo.absoluteFilePath())),
+                                 QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (overwriteReply != QMessageBox::Ok)
+        {
+            return;
+        }
+    }
+
     QSettings settings;
     settings.setValue("manualRender/lastUsedPreset", ui->renderPresetComboBox->currentText());
-    settings.setValue(QStringLiteral("manualRender/reencodeAudioAac"), ui->reencodeAudioAac256CheckBox->isChecked());
+    settings.setValue(QStringLiteral("manualRender/forceReencodeAudioAac"),
+                      ui->reencodeAudioAac256CheckBox->isChecked());
 
     emit renderRequested();
 }
@@ -367,6 +463,7 @@ void ManualRenderWidget::analyzeMkvForSubtitles(const QString& path)
         return;
     }
     m_lastProbedPath = path;
+    m_lastProbeResult = MediaProbeResult();
     m_isProbing = true;
     ui->subtitleTrackComboBox->clear();
     ui->subtitleTrackComboBox->addItem("Анализ файла...");

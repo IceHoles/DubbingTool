@@ -1,6 +1,7 @@
 #include "audioprocessor.h"
 
 #include "appsettings.h"
+#include "mediaprobe.h"
 #include "processmanager.h"
 
 #include <QDir>
@@ -178,17 +179,18 @@ AudioProbeInfo AudioProcessor::probeAudioInfo(const QString& audioPath, IProcess
         return info;
     }
 
-    const QStringList ffprobeArgs = {QStringLiteral("-v"),
-                                     QStringLiteral("error"),
-                                     QStringLiteral("-select_streams"),
-                                     QStringLiteral("a:0"),
-                                     QStringLiteral("-show_entries"),
-                                     QStringLiteral("stream=codec_name,channels,sample_fmt,bits_per_raw_sample"),
-                                     QStringLiteral("-show_entries"),
-                                     QStringLiteral("format=duration"),
-                                     QStringLiteral("-print_format"),
-                                     QStringLiteral("json"),
-                                     audioPath};
+    const QStringList ffprobeArgs = {
+        QStringLiteral("-v"),
+        QStringLiteral("error"),
+        QStringLiteral("-select_streams"),
+        QStringLiteral("a:0"),
+        QStringLiteral("-show_entries"),
+        QStringLiteral("stream=codec_name,channels,sample_rate,sample_fmt,bits_per_raw_sample"),
+        QStringLiteral("-show_entries"),
+        QStringLiteral("format=duration"),
+        QStringLiteral("-print_format"),
+        QStringLiteral("json"),
+        audioPath};
     QByteArray jsonData;
     if (runner->executeAndWait(ffprobePath, ffprobeArgs, jsonData) && !jsonData.isEmpty())
     {
@@ -203,12 +205,266 @@ AudioProbeInfo AudioProcessor::probeAudioInfo(const QString& audioPath, IProcess
             const QJsonObject stream = streams.first().toObject();
             info.codecName = stream[QStringLiteral("codec_name")].toString();
             info.channels = stream[QStringLiteral("channels")].toInt();
+            const QJsonValue srVal = stream[QStringLiteral("sample_rate")];
+            info.sampleRate = srVal.isString() ? srVal.toString().toInt() : srVal.toInt();
             info.sampleFmt = stream[QStringLiteral("sample_fmt")].toString();
             const QJsonValue bitsVal = stream[QStringLiteral("bits_per_raw_sample")];
             info.bitsPerRawSample = bitsVal.isString() ? bitsVal.toString().toInt() : bitsVal.toInt();
         }
     }
     return info;
+}
+
+qint64 AudioProcessor::probeFirstPacketPrimerNs(const QString& mediaPath, int audioStreamIndex, IProcessRunner* runner,
+                                                bool* probeOk)
+{
+    if (probeOk != nullptr)
+    {
+        *probeOk = false;
+    }
+
+    const QString ffprobePath = AppSettings::instance().ffprobePath();
+    if (ffprobePath.isEmpty() || runner == nullptr || mediaPath.isEmpty() || audioStreamIndex < 0)
+    {
+        return 0;
+    }
+
+    const QStringList args = {QStringLiteral("-v"),
+                              QStringLiteral("error"),
+                              QStringLiteral("-select_streams"),
+                              QStringLiteral("a:%1").arg(audioStreamIndex),
+                              QStringLiteral("-read_intervals"),
+                              QStringLiteral("%+#1"),
+                              QStringLiteral("-show_entries"),
+                              QStringLiteral("stream=time_base"),
+                              QStringLiteral("-show_entries"),
+                              QStringLiteral("packet=pts,pts_time"),
+                              QStringLiteral("-print_format"),
+                              QStringLiteral("json"),
+                              mediaPath};
+
+    QByteArray jsonData;
+    if (!runner->executeAndWait(ffprobePath, args, jsonData) || jsonData.isEmpty())
+    {
+        return 0;
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonData, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject())
+    {
+        return 0;
+    }
+
+    const QJsonObject root = doc.object();
+    const QJsonArray packets = root[QStringLiteral("packets")].toArray();
+    if (packets.isEmpty())
+    {
+        return 0;
+    }
+
+    if (probeOk != nullptr)
+    {
+        *probeOk = true;
+    }
+
+    const QJsonObject pkt = packets.first().toObject();
+    if (pkt.contains(QStringLiteral("pts")))
+    {
+        const qint64 pts = pkt[QStringLiteral("pts")].toInteger();
+        if (pts < 0 && pts > -10000000LL)
+        {
+            const QJsonArray streams = root[QStringLiteral("streams")].toArray();
+            if (!streams.isEmpty())
+            {
+                const QString tbStr = streams.first().toObject()[QStringLiteral("time_base")].toString();
+                const QStringList tbParts = tbStr.split(QLatin1Char('/'));
+                if (tbParts.size() == 2)
+                {
+                    const qint64 num = tbParts.at(0).toLongLong();
+                    const qint64 den = tbParts.at(1).toLongLong();
+                    if (num > 0 && den > 0 && num <= 1000000LL)
+                    {
+                        const qint64 negPts = -pts;
+                        return (negPts * 1000000000LL * num + (den / 2)) / den;
+                    }
+                }
+            }
+        }
+    }
+
+    const QJsonValue ptsTimeVal = pkt[QStringLiteral("pts_time")];
+    const double ptsTimeSec = ptsTimeVal.isString() ? ptsTimeVal.toString().toDouble() : ptsTimeVal.toDouble();
+    if (ptsTimeSec < -0.000001)
+    {
+        return qRound64(-ptsTimeSec * 1000000000.0);
+    }
+
+    return 0;
+}
+
+bool AudioProcessor::remuxMp4AudioToMkaWithPrimer(const QString& inputPath, int audioStreamIndex,
+                                                  const QString& outputMkaPath, qint64 primerNs, IProcessRunner* runner,
+                                                  QString* errorMessage)
+{
+    if (runner == nullptr || inputPath.isEmpty() || outputMkaPath.isEmpty() || audioStreamIndex < 0)
+    {
+        if (errorMessage != nullptr)
+        {
+            *errorMessage = QStringLiteral("Некорректные аргументы безпотерьного переноса аудио в MKA.");
+        }
+        return false;
+    }
+
+    const QString ffmpegExe = AppSettings::instance().ffmpegPath();
+    if (ffmpegExe.isEmpty())
+    {
+        if (errorMessage != nullptr)
+        {
+            *errorMessage = QStringLiteral("Не найден ffmpeg.exe для переноса аудио в MKA.");
+        }
+        return false;
+    }
+
+    QFile::remove(outputMkaPath);
+    const QStringList ffmpegArgs = {QStringLiteral("-y"),
+                                    QStringLiteral("-hide_banner"),
+                                    QStringLiteral("-i"),
+                                    inputPath,
+                                    QStringLiteral("-vn"),
+                                    QStringLiteral("-map"),
+                                    QStringLiteral("0:a:%1").arg(audioStreamIndex),
+                                    QStringLiteral("-c:a"),
+                                    QStringLiteral("copy"),
+                                    outputMkaPath};
+
+    QByteArray dummyOut;
+    if (!runner->executeAndWait(ffmpegExe, ffmpegArgs, dummyOut, 120000))
+    {
+        QFile::remove(outputMkaPath);
+        if (errorMessage != nullptr)
+        {
+            *errorMessage = QStringLiteral("Ошибка ffmpeg при безпотерьном переносе аудио в MKA.");
+        }
+        return false;
+    }
+
+    if (primerNs > 0)
+    {
+        const QString mkvpropeditExe = AppSettings::instance().mkvpropeditPath();
+        if (mkvpropeditExe.isEmpty())
+        {
+            QFile::remove(outputMkaPath);
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = QStringLiteral("Не найден mkvpropedit.exe для записи CodecDelay.");
+            }
+            return false;
+        }
+
+        const QStringList propArgs = {outputMkaPath, QStringLiteral("--edit"), QStringLiteral("track:a1"),
+                                      QStringLiteral("--set"), QStringLiteral("codec-delay=%1").arg(primerNs)};
+        if (!runner->executeAndWait(mkvpropeditExe, propArgs, dummyOut, 30000))
+        {
+            QFile::remove(outputMkaPath);
+            if (errorMessage != nullptr)
+            {
+                *errorMessage = QStringLiteral("Ошибка mkvpropedit при установке CodecDelay.");
+            }
+            return false;
+        }
+    }
+
+    return true;
+}
+
+AudioSyncVerifyResult AudioProcessor::verifyMkvAudioSync(const QString& mkvPath, IProcessRunner* runner)
+{
+    AudioSyncVerifyResult res;
+    const QString mkvmergeExe = AppSettings::instance().mkvmergePath();
+    if (mkvmergeExe.isEmpty() || runner == nullptr || mkvPath.isEmpty())
+    {
+        return res;
+    }
+
+    QByteArray jsonData;
+    if (!runner->executeAndWait(mkvmergeExe, {QStringLiteral("-J"), mkvPath}, jsonData) || jsonData.isEmpty())
+    {
+        return res;
+    }
+
+    const MediaProbeResult probe = MediaProbe::parseMkvMergeJson(jsonData);
+    if (!probe.ok)
+    {
+        return res;
+    }
+
+    if (!probe.videoTracks.isEmpty() && !probe.audioTracks.isEmpty())
+    {
+        const qint64 videoMinTs = probe.videoTracks.first().minimumTimestampNs;
+        bool hasZeroTsAudio = false;
+        for (const MediaTrackInfo& aTrack : probe.audioTracks)
+        {
+            if (aTrack.minimumTimestampNs == 0)
+            {
+                hasZeroTsAudio = true;
+                break;
+            }
+        }
+        if (videoMinTs > 5000000LL && hasZeroTsAudio)
+        {
+            res.ok = false;
+            res.warnings.append(
+                QStringLiteral("ВНИМАНИЕ: видеодорожка в MKV сдвинута на +%1 мс относительно аудио (возможен "
+                               "рассинхрон из-за потери Edit List / праймера).")
+                    .arg(static_cast<double>(videoMinTs) / 1000000.0, 0, 'f', 2));
+        }
+    }
+
+    for (const MediaTrackInfo& aTrack : probe.audioTracks)
+    {
+        const bool isAac = aTrack.codecId.startsWith(QLatin1String("A_AAC"), Qt::CaseInsensitive) ||
+                           aTrack.codec.contains(QLatin1String("AAC"), Qt::CaseInsensitive);
+        if (isAac && aTrack.codecDelayNs == 0 && aTrack.minimumTimestampNs == 0)
+        {
+            res.ok = false;
+            const QString label = aTrack.trackName.isEmpty() ? aTrack.language : aTrack.trackName;
+            res.warnings.append(
+                QStringLiteral("ВНИМАНИЕ: у AAC-дорожки #%1 (%2) в MKV отсутствует компенсация праймера "
+                               "(CodecDelay = 0) — возможна задержка звука ~21–44 мс.")
+                    .arg(aTrack.id)
+                    .arg(label));
+        }
+    }
+
+    return res;
+}
+
+AudioSyncVerifyResult AudioProcessor::verifyMp4AudioSync(const QString& mp4Path, IProcessRunner* runner)
+{
+    AudioSyncVerifyResult res;
+    if (runner == nullptr || mp4Path.isEmpty())
+    {
+        return res;
+    }
+
+    const AudioProbeInfo info = probeAudioInfo(mp4Path, runner);
+    if (info.codecName.compare(QLatin1String("aac"), Qt::CaseInsensitive) != 0)
+    {
+        return res;
+    }
+
+    bool probeOk = false;
+    const qint64 primerNs = probeFirstPacketPrimerNs(mp4Path, 0, runner, &probeOk);
+    if (probeOk && primerNs == 0)
+    {
+        res.ok = false;
+        res.warnings.append(
+            QStringLiteral("ВНИМАНИЕ: у AAC-дорожки в MP4 отсутствует компенсация праймера (Edit List / "
+                           "start_pts = 0) — возможна задержка звука ~21–44 мс."));
+    }
+
+    return res;
 }
 
 QStringList AudioProcessor::buildConversionArgs(const QString& inputAudio, const QString& outputAudio,
@@ -247,6 +503,10 @@ QStringList AudioProcessor::buildConversionArgs(const QString& inputAudio, const
     else if (format.compare(QStringLiteral("flac"), Qt::CaseInsensitive) == 0)
     {
         args << QStringLiteral("-c:a") << QStringLiteral("flac");
+    }
+    else if (format.compare(QStringLiteral("copy"), Qt::CaseInsensitive) == 0)
+    {
+        args << QStringLiteral("-vn") << QStringLiteral("-c:a") << QStringLiteral("copy");
     }
     else if (format.compare(QStringLiteral("pcm_s24le"), Qt::CaseInsensitive) == 0)
     {

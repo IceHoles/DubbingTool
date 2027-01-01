@@ -579,13 +579,13 @@ void MainWindow::loadTemplates()
     updateChaptersAutoVisibility();
 }
 
-void MainWindow::saveTemplate(const ReleaseTemplate& t)
+bool MainWindow::saveTemplate(const ReleaseTemplate& t)
 {
     static const QString kForbidden = QStringLiteral(":\"<>|?*/\\");
     if (t.templateName.isEmpty())
     {
         logMessage("Ошибка: имя шаблона не может быть пустым.", LogCategory::APP, LogLevel::Error);
-        return;
+        return false;
     }
     for (const QChar& ch : t.templateName)
     {
@@ -593,18 +593,36 @@ void MainWindow::saveTemplate(const ReleaseTemplate& t)
         {
             logMessage(QStringLiteral("Ошибка: имя шаблона содержит недопустимый символ '%1'.").arg(ch),
                        LogCategory::APP, LogLevel::Error);
-            return;
+            return false;
         }
     }
 
     QString nameToSelect = t.templateName;
 
     QDir templatesDir = templatesStorageDir();
-    QFile file(templatesDir.filePath(t.templateName + ".json"));
+    const QString targetFilePath = templatesDir.filePath(t.templateName + ".json");
+    const bool isOverwritingOtherTemplate =
+        m_editingTemplateFileName.isEmpty() ||
+        (m_editingTemplateFileName.compare(t.templateName, Qt::CaseInsensitive) != 0);
+    if (isOverwritingOtherTemplate && QFileInfo::exists(targetFilePath))
+    {
+        const auto overwriteReply = QMessageBox::warning(
+            this, QStringLiteral("Подтверждение перезаписи шаблона"),
+            QStringLiteral("Шаблон «%1» уже существует.\n\nПерезаписать существующий шаблон?").arg(t.templateName),
+            QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (overwriteReply != QMessageBox::Ok)
+        {
+            logMessage(QStringLiteral("Сохранение шаблона «%1» отменено пользователем.").arg(t.templateName),
+                       LogCategory::APP);
+            return false;
+        }
+    }
+
+    QFile file(targetFilePath);
     if (!file.open(QIODevice::WriteOnly))
     {
         logMessage("Ошибка: не удалось сохранить файл шаблона " + t.templateName, LogCategory::APP, LogLevel::Error);
-        return;
+        return false;
     }
 
     QJsonObject jsonObj;
@@ -616,10 +634,11 @@ void MainWindow::saveTemplate(const ReleaseTemplate& t)
     if (!writeOk)
     {
         logMessage("Ошибка: не удалось записать файл шаблона " + t.templateName, LogCategory::APP, LogLevel::Error);
-        return;
+        return false;
     }
 
-    if (!m_editingTemplateFileName.isEmpty() && m_editingTemplateFileName != t.templateName)
+    if (!m_editingTemplateFileName.isEmpty() &&
+        m_editingTemplateFileName.compare(t.templateName, Qt::CaseInsensitive) != 0)
     {
         QFile::remove(templatesDir.filePath(m_editingTemplateFileName + ".json"));
     }
@@ -632,6 +651,7 @@ void MainWindow::saveTemplate(const ReleaseTemplate& t)
     { // -1 означает, что текст не найден
         ui->templateComboBox->setCurrentIndex(index);
     }
+    return true;
 }
 
 void MainWindow::on_createTemplateButton_clicked()
@@ -683,9 +703,7 @@ void MainWindow::on_createTemplateButton_clicked()
             QMessageBox::warning(&editor, "Ошибка", "Имя шаблона не может быть пустым.");
             return;
         }
-        saveTemplate(newTemplate);
-        const QString savedTemplatePath = templatesStorageDir().filePath(newTemplate.templateName + ".json");
-        if (QFile::exists(savedTemplatePath))
+        if (saveTemplate(newTemplate))
         {
             editor.disableDraftAutosave();
             QFile::remove(draftPath);
@@ -789,6 +807,80 @@ void MainWindow::on_startButton_clicked()
     QString episodeForSearch = QString("%1").arg(epNum, 2, 10, QChar('0'));
 
     const ReleaseTemplate currentTemplate = m_templates.value(currentName);
+
+    const QString autoAudioPath = getAudioPath().trimmed();
+    if (!autoAudioPath.isEmpty() && autoAudioPath.endsWith(QLatin1String(".aac"), Qt::CaseInsensitive))
+    {
+        const auto primerReply = QMessageBox::warning(
+            this, QStringLiteral("Предупреждение о задержке аудио (праймер)"),
+            QStringLiteral("Русская аудиодорожка указана в голом формате ADTS (.aac):\n%1\n\n"
+                           "В формате .aac отсутствует тег праймера кодировщика, что приведёт к задержке звука "
+                           "~21–44 мс и повторному пережатию. Рекомендуется использовать .wav / .flac / .mka.\n\n"
+                           "Продолжить запуск всё равно?")
+                .arg(QDir::toNativeSeparators(autoAudioPath)),
+            QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (primerReply != QMessageBox::Ok)
+        {
+            return;
+        }
+    }
+
+    const bool useOriginalDir =
+        !manualMkvPath.isEmpty() && (AppSettings::instance().userFileAction() == UserFileAction::UseOriginalPath);
+    const QString safeEpisode = PathManager::sanitizeForPath(episodeForSearch);
+    const QString baseResultDir =
+        useOriginalDir ? QFileInfo(manualMkvPath).absolutePath()
+                       : QStringLiteral("%1/%2/Episode %3")
+                             .arg(AppSettings::instance().effectiveProjectDirectory(),
+                                  PathManager::sanitizeForPath(currentTemplate.seriesTitle), safeEpisode);
+    const QString expectedMkvName = PathManager::sanitizeForPath(
+        QStringLiteral("[DUB] %1 - %2.mkv").arg(currentTemplate.seriesTitle, episodeForSearch));
+    const QString expectedMp4Name = PathManager::sanitizeForPath(
+        QStringLiteral("[DUB] %1 - %2.mp4").arg(currentTemplate.seriesTitle, episodeForSearch));
+    QStringList candidateOutputs = {QDir(baseResultDir).absoluteFilePath(expectedMkvName),
+                                    QDir(baseResultDir).absoluteFilePath(expectedMp4Name)};
+    if (currentTemplate.createSrtMaster)
+    {
+        const QString expectedTvoeName = PathManager::sanitizeForPath(
+            QStringLiteral("[DUB x TVOЁ] %1 - %2.mkv").arg(currentTemplate.seriesTitle, episodeForSearch));
+        candidateOutputs.append(QDir(baseResultDir).absoluteFilePath(expectedTvoeName));
+    }
+
+    QStringList existingAutoOutputs;
+    const QString manualInClean =
+        manualMkvPath.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(manualMkvPath).absoluteFilePath());
+    for (const QString& outCandidate : std::as_const(candidateOutputs))
+    {
+        const QFileInfo outFi(outCandidate);
+        if (!manualInClean.isEmpty() &&
+            QDir::cleanPath(outFi.absoluteFilePath()).compare(manualInClean, Qt::CaseInsensitive) == 0)
+        {
+            QMessageBox::critical(
+                this, QStringLiteral("Ошибка пути сохранения"),
+                QStringLiteral("Выходной файл совпадает с выбранным входным видеофайлом:\n%1\n\n"
+                               "Переименуйте исходный файл или измените режим работы с пользовательскими файлами в "
+                               "настройках.")
+                    .arg(QDir::toNativeSeparators(manualMkvPath)));
+            return;
+        }
+        if (outFi.exists())
+        {
+            existingAutoOutputs.append(QDir::toNativeSeparators(outFi.absoluteFilePath()));
+        }
+    }
+
+    if (!existingAutoOutputs.isEmpty())
+    {
+        const auto overwriteReply = QMessageBox::warning(
+            this, QStringLiteral("Подтверждение перезаписи"),
+            QStringLiteral("Следующие выходные файлы уже существуют и будут перезаписаны:\n\n%1\n\nПродолжить?")
+                .arg(existingAutoOutputs.join(QLatin1Char('\n'))),
+            QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (overwriteReply != QMessageBox::Ok)
+        {
+            return;
+        }
+    }
 
     m_publicationWidget->clearData();
     m_lastChapterMarkers.clear();
@@ -1201,7 +1293,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
     AppSettings::instance().save();
     settings.setValue("manualRender/lastUsedPreset", m_manualRenderWidget->getCurrentPresetName());
-    settings.setValue(QStringLiteral("manualRender/reencodeAudioAac"), m_manualRenderWidget->isReencodeAudioAac());
+    settings.setValue(QStringLiteral("manualRender/forceReencodeAudioAac"), m_manualRenderWidget->isReencodeAudioAac());
     event->accept();
 }
 

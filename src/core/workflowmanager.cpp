@@ -1298,16 +1298,30 @@ void WorkflowManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
         {
             m_audioConversionNeedsSecondPass = false;
             m_audioConversionCurrentOutputPath = m_finalAudioMp4Path;
-            emit logMessage("Конвертация аудио для MKV завершена. Запуск отдельной конвертации для MP4...",
-                            LogCategory::APP);
 
-            const QStringList args = AudioProcessor::buildConversionArgs(
-                m_mainRuAudioPath, m_audioConversionCurrentOutputPath, QStringLiteral("aac"),
-                AppSettings::kDefaultAudioBitrateKbps, m_ffmpegProgressFile, 2, 48000);
-
-            m_progressTimer->disconnect();
-            connect(m_progressTimer, &QTimer::timeout, this, &WorkflowManager::onAudioConversionProgress);
-            m_progressTimer->start(500);
+            QStringList args;
+            if (m_audioSecondPassCopyFromMka && QFileInfo::exists(m_finalAudioPath))
+            {
+                m_audioSecondPassCopyFromMka = false;
+                emit logMessage(
+                    QStringLiteral("Конвертация аудио для MKV завершена. Безпотерьный перенос MKA -> M4A (-c:a copy) "
+                                   "для MP4 с сохранением праймера..."),
+                    LogCategory::APP);
+                args = AudioProcessor::buildConversionArgs(m_finalAudioPath, m_audioConversionCurrentOutputPath,
+                                                           QStringLiteral("copy"));
+            }
+            else
+            {
+                m_audioSecondPassCopyFromMka = false;
+                emit logMessage("Конвертация аудио для MKV завершена. Запуск отдельной конвертации для MP4...",
+                                LogCategory::APP);
+                args = AudioProcessor::buildConversionArgs(m_mainRuAudioPath, m_audioConversionCurrentOutputPath,
+                                                           QStringLiteral("aac"), AppSettings::kDefaultAudioBitrateKbps,
+                                                           m_ffmpegProgressFile, 2, 48000);
+                m_progressTimer->disconnect();
+                connect(m_progressTimer, &QTimer::timeout, this, &WorkflowManager::onAudioConversionProgress);
+                m_progressTimer->start(500);
+            }
             m_processManager->startProcess(m_ffmpegPath, args);
             break;
         }
@@ -1321,11 +1335,23 @@ void WorkflowManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
     case Step::AssemblingMkv:
     {
         emit logMessage("Финальный MKV файл успешно собран.", LogCategory::APP);
+        if (!m_finalMkvPath.isEmpty() && QFileInfo::exists(m_finalMkvPath))
+        {
+            const AudioSyncVerifyResult syncRes = AudioProcessor::verifyMkvAudioSync(m_finalMkvPath, m_processManager);
+            for (const QString& warn : syncRes.warnings)
+            {
+                emit logMessage(warn, LogCategory::APP, LogLevel::Warning);
+            }
+        }
         if (AppSettings::instance().deleteTempFiles())
         {
             emit logMessage("Удаление временных файлов...", LogCategory::APP);
             QString videoPath = m_paths->extractedVideo(m_videoTrack.extension);
             QString audioPath = m_paths->extractedAudio(m_sourceFormat == SourceFormat::MP4 ? "m4a" : "mka");
+            if (m_sourceFormat == SourceFormat::MP4)
+            {
+                QFile::remove(m_paths->extractedAudio("mka"));
+            }
             bool videoRemoved = QFile::remove(videoPath);
             bool audioRemoved = QFile::remove(audioPath);
             if (videoRemoved)
@@ -1403,6 +1429,14 @@ void WorkflowManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitS
     case Step::MuxingMp4:
     {
         emit logMessage("MP4 mux через MP4Box завершен.", LogCategory::APP);
+        if (!m_outputMp4Path.isEmpty() && QFileInfo::exists(m_outputMp4Path))
+        {
+            const AudioSyncVerifyResult syncRes = AudioProcessor::verifyMp4AudioSync(m_outputMp4Path, m_processManager);
+            for (const QString& warn : syncRes.warnings)
+            {
+                emit logMessage(warn, LogCategory::APP, LogLevel::Warning);
+            }
+        }
         QFile::remove(m_tempVideoMp4Path);
         QFile::remove(m_tempAudioForMp4Path);
         QFile::remove(m_tempMp4ChaptersTxtPath);
@@ -1640,6 +1674,7 @@ void WorkflowManager::convertAudioIfNeeded()
     m_finalAudioPath = m_paths->convertedRuAudio(outputExtension);
     m_finalAudioMp4Path = (isAac || isEac3) ? m_paths->convertedRuAudio("m4a") : QString();
     m_audioConversionNeedsSecondPass = (isAac || isEac3);
+    m_audioSecondPassCopyFromMka = isAac;
     m_audioConversionCurrentOutputPath = m_finalAudioPath;
     emit logMessage(QString("Запуск конвертации в %1...").arg(effectiveFormat.toUpper()), LogCategory::APP);
 
@@ -1805,6 +1840,25 @@ void WorkflowManager::assembleMkv(const QString& russianAudioPath)
     // Дорожка оригинального аудио
     if (QFileInfo::exists(originalAudioPath))
     {
+        if (m_sourceFormat == SourceFormat::MP4)
+        {
+            const qint64 origPrimerNs =
+                AudioProcessor::probeFirstPacketPrimerNs(originalAudioPath, 0, m_processManager);
+            if (origPrimerNs > 0)
+            {
+                const QString remuxedOrigMka = m_paths->extractedAudio("mka");
+                QString remuxErr;
+                if (AudioProcessor::remuxMp4AudioToMkaWithPrimer(originalAudioPath, 0, remuxedOrigMka, origPrimerNs,
+                                                                 m_processManager, &remuxErr))
+                {
+                    originalAudioPath = remuxedOrigMka;
+                    emit logMessage(QStringLiteral("Авто-коррекция праймера (оригинал из MP4): Edit List (%1 мс) "
+                                                   "перенесён в CodecDelay без перекодирования.")
+                                        .arg(static_cast<double>(origPrimerNs) / 1000000.0, 0, 'f', 2),
+                                    LogCategory::APP);
+                }
+            }
+        }
         args << "--default-track-flag" << "0:no" << "--language" << "0:" + m_template.originalLanguage << "--track-name"
              << QString("0:Оригинал [%1]").arg(animStudio) << originalAudioPath;
     }

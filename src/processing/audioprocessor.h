@@ -15,6 +15,7 @@ struct AudioProbeInfo
     double durationSec = 0.0;
     QString codecName;
     int channels = 0;
+    int sampleRate = 0;
     QString sampleFmt;
     int bitsPerRawSample = 0;
 
@@ -33,6 +34,11 @@ struct AudioProbeInfo
         return codecName.compare(QLatin1String("flac"), Qt::CaseInsensitive) == 0;
     }
 
+    bool isStereoOrMonoAac() const
+    {
+        return codecName.compare(QLatin1String("aac"), Qt::CaseInsensitive) == 0 && channels > 0 && channels <= 2;
+    }
+
     bool isLosslessForTvoe() const
     {
         return isPcm() || isFlac();
@@ -46,6 +52,12 @@ struct AudioProbeInfo
         }
         return QStringLiteral("pcm_s16le");
     }
+};
+
+struct AudioSyncVerifyResult
+{
+    bool ok = true;
+    QStringList warnings;
 };
 
 class AudioProcessor : public QObject
@@ -96,6 +108,13 @@ public:
 
     // Static utilities
     static AudioProbeInfo probeAudioInfo(const QString& audioPath, IProcessRunner* runner);
+    static qint64 probeFirstPacketPrimerNs(const QString& mediaPath, int audioStreamIndex, IProcessRunner* runner,
+                                           bool* probeOk = nullptr);
+    static bool remuxMp4AudioToMkaWithPrimer(const QString& inputPath, int audioStreamIndex,
+                                             const QString& outputMkaPath, qint64 primerNs, IProcessRunner* runner,
+                                             QString* errorMessage = nullptr);
+    static AudioSyncVerifyResult verifyMkvAudioSync(const QString& mkvPath, IProcessRunner* runner);
+    static AudioSyncVerifyResult verifyMp4AudioSync(const QString& mp4Path, IProcessRunner* runner);
     static QStringList buildConversionArgs(const QString& inputAudio, const QString& outputAudio,
                                            const QString& format = QStringLiteral("aac"),
                                            int bitrateKbps = AppSettings::kDefaultAudioBitrateKbps,

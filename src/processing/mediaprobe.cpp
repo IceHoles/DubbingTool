@@ -77,6 +77,17 @@ MediaProbeResult MediaProbe::parseMkvMergeJson(const QByteArray& json)
                                                                        : QStringLiteral("und");
             info.trackName = props[QStringLiteral("track_name")].toString();
             info.channels = props[QStringLiteral("audio_channels")].toInt();
+            info.sampleRate = props[QStringLiteral("audio_sampling_frequency")].toInt();
+            if (props.contains(QStringLiteral("minimum_timestamp")))
+            {
+                const QJsonValue minTsVal = props[QStringLiteral("minimum_timestamp")];
+                info.minimumTimestampNs = minTsVal.toInteger(static_cast<qint64>(minTsVal.toDouble()));
+            }
+            if (props.contains(QStringLiteral("codec_delay")))
+            {
+                const QJsonValue delayVal = props[QStringLiteral("codec_delay")];
+                info.codecDelayNs = delayVal.toInteger(static_cast<qint64>(delayVal.toDouble()));
+            }
 
             if (info.type == QStringLiteral("video"))
             {

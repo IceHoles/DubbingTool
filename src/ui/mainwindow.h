@@ -127,6 +127,6 @@ private:
     QList<ChapterMarker> loadChaptersFromSourcePath(const QString& sourcePath, qint64* durationNs) const;
 
     void loadTemplates();
-    void saveTemplate(const ReleaseTemplate& t);
+    bool saveTemplate(const ReleaseTemplate& t);
 };
 #endif // MAINWINDOW_H

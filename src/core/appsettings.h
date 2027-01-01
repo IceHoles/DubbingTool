@@ -84,6 +84,7 @@ public:
     void setMkvmergePath(const QString& path);
     QString mkvextractPath() const;
     void setMkvextractPath(const QString& path);
+    QString mkvpropeditPath() const;
     QString ffmpegPath() const;
     void setFfmpegPath(const QString& path);
     QString ffprobePath() const;

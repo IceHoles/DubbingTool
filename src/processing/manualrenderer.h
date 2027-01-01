@@ -3,6 +3,7 @@
 
 #include "appsettings.h"
 #include "chapterhelper.h"
+#include "mediaprobe.h"
 #include "renderhelper.h"
 
 #include <QDir>
@@ -89,6 +90,7 @@ private:
     bool m_finishedEmitted = false;
     QPointer<RenderHelper> m_activeRenderHelper;
     qint64 m_sourceDurationS = 0;
+    MediaProbeResult m_inputProbeResult;
     QString m_tempExtractedSubsPath;
     QString m_tempFontsDir;
     QString m_outputBaseDir;

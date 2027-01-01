@@ -16,7 +16,10 @@ struct MediaTrackInfo
     QString language = QStringLiteral("und");
     QString trackName;
     int channels = 0;
+    int sampleRate = 0;
     int typeIndex = 0; // 0-based index among tracks of the same type
+    qint64 minimumTimestampNs = 0;
+    qint64 codecDelayNs = 0;
 };
 
 struct MediaAttachmentInfo

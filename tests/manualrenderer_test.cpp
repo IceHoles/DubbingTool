@@ -34,6 +34,8 @@ private slots:
     void testForcedAacOverridesSeparatedBitrate();
     void testMp4BoxWorkingDirPreservedWithEmbeddedChapters();
     void testCancelEmitsFinishedOnce();
+    void testDefaultStereoAacMkvUsesStreamCopyWithoutDoubleEncoding();
+    void testDefaultEac3MkvAutoEncodesToStereoAac320k();
 };
 
 void ManualRendererTest::initTestCase()
@@ -472,6 +474,89 @@ void ManualRendererTest::testCancelEmitsFinishedOnce()
     QTest::qWait(50);
     QCOMPARE(spyFinished.count(), 1);
     QVERIFY(fake.wasKilled());
+}
+
+void ManualRendererTest::testDefaultStereoAacMkvUsesStreamCopyWithoutDoubleEncoding()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString inputPath = tempDir.filePath(QStringLiteral("dub_aac.mkv"));
+    QFile f(inputPath);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("dummy mkv");
+    f.close();
+
+    QVariantMap params;
+    params[QStringLiteral("inputMkv")] = inputPath;
+    params[QStringLiteral("outputMp4")] = tempDir.filePath(QStringLiteral("out_copy.mp4"));
+    params[QStringLiteral("renderPresetName")] = QStringLiteral("NVIDIA (hevc_nvenc, 1-проход)");
+    params[QStringLiteral("useHardsub")] = false;
+    // Note: reencodeAudioAac omitted (defaults to false -> smart stream copy for stereo AAC!)
+
+    FakeProcessRunner fake;
+    fake.setCustomExecuteResponse(
+        QStringLiteral("mkvmerge"), true,
+        QByteArrayLiteral(
+            R"({"container":{"properties":{"duration":100000000000}},"tracks":[)"
+            R"({"id":0,"type":"video","codec":"HEVC"},)"
+            R"({"id":1,"type":"audio","codec":"AAC","properties":{"codec_id":"A_AAC","language":"rus","audio_channels":2,"codec_delay":44000000}})"
+            R"(]})"));
+
+    ManualRenderer renderer(params, nullptr, &fake);
+    QSignalSpy spyFinished(&renderer, &ManualRenderer::finished);
+    renderer.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+
+    const auto starts = fake.startInvocations();
+    QVERIFY(starts.size() >= 3);
+    const QStringList audioArgs = starts[1].arguments;
+    QVERIFY(audioArgs.contains(QStringLiteral("-c:a")));
+    QCOMPARE(audioArgs.at(audioArgs.indexOf(QStringLiteral("-c:a")) + 1), QStringLiteral("copy"));
+    QVERIFY(!audioArgs.contains(QStringLiteral("-b:a")));
+}
+
+void ManualRendererTest::testDefaultEac3MkvAutoEncodesToStereoAac320k()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString inputPath = tempDir.filePath(QStringLiteral("dub_51.mkv"));
+    QFile f(inputPath);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("dummy mkv");
+    f.close();
+
+    QVariantMap params;
+    params[QStringLiteral("inputMkv")] = inputPath;
+    params[QStringLiteral("outputMp4")] = tempDir.filePath(QStringLiteral("out_51_to_20.mp4"));
+    params[QStringLiteral("renderPresetName")] = QStringLiteral("NVIDIA (hevc_nvenc, 1-проход)");
+    params[QStringLiteral("useHardsub")] = false;
+    params[QStringLiteral("reencodeAudioAac")] = false;
+
+    FakeProcessRunner fake;
+    fake.setCustomExecuteResponse(
+        QStringLiteral("mkvmerge"), true,
+        QByteArrayLiteral(
+            R"({"container":{"properties":{"duration":100000000000}},"tracks":[)"
+            R"({"id":0,"type":"video","codec":"HEVC"},)"
+            R"({"id":1,"type":"audio","codec":"E-AC-3","properties":{"codec_id":"A_EAC3","language":"rus","audio_channels":6}})"
+            R"(]})"));
+
+    ManualRenderer renderer(params, nullptr, &fake);
+    QSignalSpy spyFinished(&renderer, &ManualRenderer::finished);
+    renderer.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+
+    const auto starts = fake.startInvocations();
+    QVERIFY(starts.size() >= 3);
+    const QStringList audioArgs = starts[1].arguments;
+    QVERIFY(audioArgs.contains(QStringLiteral("-b:a")));
+    QCOMPARE(audioArgs.at(audioArgs.indexOf(QStringLiteral("-b:a")) + 1), QStringLiteral("320k"));
+    QVERIFY(audioArgs.contains(QStringLiteral("-ac")));
+    QCOMPARE(audioArgs.at(audioArgs.indexOf(QStringLiteral("-ac")) + 1), QStringLiteral("2"));
 }
 
 int main(int argc, char** argv)

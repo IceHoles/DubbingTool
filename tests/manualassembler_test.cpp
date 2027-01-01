@@ -36,6 +36,9 @@ private slots:
     void testEmptyRussianAudioSkipsConversion();
     void testAssToSrtNestedTagsAndChronologicalSort();
     void testAssProcessFromTwoSourcesPreservesTrailingSectionsAndDedupsStyles();
+    void testInputEqualsOutputAbortsAndConflictsDetected();
+    void testM4aStereoAacRemuxesToMkaWithPrimerWithoutDoubleEncoding();
+    void testMp4VideoWithAudioPrimerExtractsOrigMkaToPreventVideoShift();
 };
 
 void ManualAssemblerTest::initTestCase()
@@ -854,6 +857,182 @@ void ManualAssemblerTest::testAssProcessFromTwoSourcesPreservesTrailingSectionsA
 
     QCOMPARE(content.count(QStringLiteral("Style: Default,")), 1);
     QCOMPARE(content.count(QStringLiteral("Style: SignStyle,")), 1);
+}
+
+void ManualAssemblerTest::testInputEqualsOutputAbortsAndConflictsDetected()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString videoPath = tempDir.filePath(QStringLiteral("[DUB] Title - 01.mkv"));
+    QFile f(videoPath);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("dummy");
+    f.close();
+
+    QVariantMap params;
+    params[QStringLiteral("videoPath")] = videoPath;
+    params[QStringLiteral("outputName")] = QStringLiteral("[DUB] Title - 01.mkv");
+    params[QStringLiteral("workDir")] = QString();
+    params[QStringLiteral("normalizeAudio")] = false;
+    params[QStringLiteral("convertAudio")] = false;
+
+    const QString resolved = ManualAssembler::computeOutputPath(params);
+    QString conflict;
+    QVERIFY(ManualAssembler::conflictsWithInputPaths(resolved, params, &conflict));
+    QCOMPARE(conflict, videoPath);
+
+    FakeProcessRunner fakeRunner;
+    ManualAssembler assembler(params, nullptr, &fakeRunner);
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+    assembler.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QCOMPARE(spyFinished.first().at(0).toBool(), false);
+    QVERIFY(fakeRunner.startInvocations().isEmpty());
+}
+
+void ManualAssemblerTest::testM4aStereoAacRemuxesToMkaWithPrimerWithoutDoubleEncoding()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString m4aPath = tempDir.filePath(QStringLiteral("rus_at.m4a"));
+    QFile f(m4aPath);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("dummy m4a");
+    f.close();
+
+    QVariantMap params;
+    params[QStringLiteral("videoPath")] = tempDir.filePath(QStringLiteral("video.mkv"));
+    params[QStringLiteral("russianAudioPath")] = m4aPath;
+    params[QStringLiteral("outputName")] = QStringLiteral("out.mkv");
+    params[QStringLiteral("workDir")] = tempDir.path();
+    params[QStringLiteral("normalizeAudio")] = false;
+    params[QStringLiteral("convertAudio")] = true;
+    params[QStringLiteral("convertAudioFormat")] = QStringLiteral("auto");
+
+    FakeProcessRunner fakeRunner;
+    fakeRunner.setExecuteHandler(
+        [](const QString& program, const QStringList& arguments, QByteArray& output) -> bool
+        {
+            const QString base = QFileInfo(program).fileName().toLower();
+            if (base.contains(QStringLiteral("ffprobe")))
+            {
+                if (arguments.contains(QStringLiteral("-read_intervals")))
+                {
+                    output = QByteArrayLiteral(
+                        R"({"streams":[{"time_base":"1/48000"}],"packets":[{"pts":-2112,"pts_time":"-0.044000"}]})");
+                }
+                else
+                {
+                    output = QByteArrayLiteral(
+                        R"({"streams":[{"codec_name":"aac","channels":2,"sample_rate":"48000"}],"format":{"duration":"60.0"}})");
+                }
+                return true;
+            }
+            if (base.contains(QStringLiteral("ffmpeg")) && !arguments.isEmpty())
+            {
+                QFile outF(arguments.last());
+                if (outF.open(QIODevice::WriteOnly))
+                {
+                    outF.write("remuxed mka");
+                }
+            }
+            output.clear();
+            return true;
+        });
+
+    ManualAssembler assembler(params, nullptr, &fakeRunner);
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+    assembler.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QCOMPARE(spyFinished.first().at(0).toBool(), true);
+
+    // Must NOT have started an async lossy aac_at/aac re-encode; only mkvmerge was started asynchronously!
+    const auto starts = fakeRunner.startInvocations();
+    QCOMPARE(starts.size(), 1);
+    QVERIFY(QFileInfo(starts.first().program).fileName().contains(QStringLiteral("mkvmerge"), Qt::CaseInsensitive));
+    QVERIFY(starts.first().arguments.join(QLatin1Char(' ')).contains(QStringLiteral("dt_temp_rus_remux.mka")));
+
+    // Sync executions must include ffmpeg -c:a copy and mkvpropedit codec-delay=44000000
+    bool sawStreamCopy = false;
+    bool sawCodecDelay = false;
+    for (const auto& ex : fakeRunner.executeInvocations())
+    {
+        if (ex.arguments.contains(QStringLiteral("copy")))
+        {
+            sawStreamCopy = true;
+        }
+        if (ex.arguments.contains(QStringLiteral("codec-delay=44000000")))
+        {
+            sawCodecDelay = true;
+        }
+    }
+    QVERIFY(sawStreamCopy);
+    QVERIFY(sawCodecDelay);
+}
+
+void ManualAssemblerTest::testMp4VideoWithAudioPrimerExtractsOrigMkaToPreventVideoShift()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString mp4Video = tempDir.filePath(QStringLiteral("source.mp4"));
+    QFile fVid(mp4Video);
+    QVERIFY(fVid.open(QIODevice::WriteOnly));
+    fVid.write("dummy mp4");
+    fVid.close();
+
+    QVariantMap params;
+    params[QStringLiteral("videoPath")] = mp4Video;
+    params[QStringLiteral("videoTrackId")] = 0;
+    params[QStringLiteral("useAudioFromVideo")] = true;
+    params[QStringLiteral("audioTrackFromVideoId")] = 1;
+    params[QStringLiteral("audioTrackFromVideoTypeIndex")] = 0;
+    params[QStringLiteral("russianAudioPath")] = tempDir.filePath(QStringLiteral("rus.mka"));
+    params[QStringLiteral("outputName")] = QStringLiteral("out.mkv");
+    params[QStringLiteral("workDir")] = tempDir.path();
+    params[QStringLiteral("normalizeAudio")] = false;
+    params[QStringLiteral("convertAudio")] = false;
+
+    FakeProcessRunner fakeRunner;
+    fakeRunner.setExecuteHandler(
+        [](const QString& program, const QStringList& arguments, QByteArray& output) -> bool
+        {
+            const QString base = QFileInfo(program).fileName().toLower();
+            if (base.contains(QStringLiteral("ffprobe")) && arguments.contains(QStringLiteral("-read_intervals")))
+            {
+                output = QByteArrayLiteral(
+                    R"({"streams":[{"time_base":"1/48000"}],"packets":[{"pts":-1024,"pts_time":"-0.021333"}]})");
+                return true;
+            }
+            if (base.contains(QStringLiteral("ffmpeg")) && !arguments.isEmpty())
+            {
+                QFile outF(arguments.last());
+                if (outF.open(QIODevice::WriteOnly))
+                {
+                    outF.write("orig remuxed mka");
+                }
+            }
+            output.clear();
+            return true;
+        });
+
+    ManualAssembler assembler(params, nullptr, &fakeRunner);
+    QSignalSpy spyFinished(&assembler, &ManualAssembler::finished);
+    assembler.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(spyFinished.count(), 1, 5000);
+    QCOMPARE(spyFinished.first().at(0).toBool(), true);
+
+    const auto starts = fakeRunner.startInvocations();
+    QCOMPARE(starts.size(), 1);
+    const QStringList mkvArgs = starts.first().arguments;
+    QVERIFY(mkvArgs.contains(QStringLiteral("--no-audio")));
+    QVERIFY(!mkvArgs.contains(QStringLiteral("--audio-tracks")));
+    QVERIFY(mkvArgs.join(QLatin1Char(' ')).contains(QStringLiteral("dt_temp_vid_orig_primer.mka")));
 }
 
 QTEST_MAIN(ManualAssemblerTest)

@@ -1,9 +1,11 @@
 #include "manualassemblywidget.h"
 
 #include "appsettings.h"
+#include "audioprocessor.h"
 #include "fontfinder.h"
 #include "manualassembler.h"
 #include "mediaprobe.h"
+#include "processmanager.h"
 #include "styleselectordialog.h"
 #include "trackselectordialog.h"
 #include "ui_manualassemblywidget.h"
@@ -814,6 +816,14 @@ QVariantMap ManualAssemblyWidget::getParameters() const
         {
             params["useAudioFromVideo"] = true;
             params["audioTrackFromVideoId"] = m_selectedVideoAudioTrackId;
+            for (const MediaTrackInfo& t : m_videoAudioTracks)
+            {
+                if (t.id == m_selectedVideoAudioTrackId)
+                {
+                    params[QStringLiteral("audioTrackFromVideoTypeIndex")] = t.typeIndex;
+                    break;
+                }
+            }
         }
     }
     else
@@ -1011,6 +1021,108 @@ void ManualAssemblyWidget::on_assembleButton_clicked()
     {
         QMessageBox::warning(this, "Ошибка", "Укажите имя выходного файла.");
         return;
+    }
+
+    const QString resolvedOutputPath = ManualAssembler::computeOutputPath(params);
+    QString conflictingInput;
+    if (ManualAssembler::conflictsWithInputPaths(resolvedOutputPath, params, &conflictingInput))
+    {
+        QMessageBox::critical(
+            this, QStringLiteral("Ошибка пути сохранения"),
+            QStringLiteral("Выходной файл совпадает с одним из входных файлов:\n%1\n\nПерезапись исходного файла "
+                           "запрещена. Укажите другое имя выходного файла или другую папку сохранения.")
+                .arg(QDir::toNativeSeparators(conflictingInput)));
+        return;
+    }
+
+    if (!tvoe)
+    {
+        QStringList primerWarnings;
+        const QString rusPath = params.value(QStringLiteral("russianAudioPath")).toString().trimmed();
+        const QString origPath = params.value(QStringLiteral("originalAudioPath")).toString().trimmed();
+        const QString videoPath = params.value(QStringLiteral("videoPath")).toString().trimmed();
+        const bool convertRus = params.value(QStringLiteral("convertAudio"), false).toBool();
+
+        auto checkAudioInputPrimer = [&](const QString& path, const QString& roleName, bool willConvert)
+        {
+            if (path.isEmpty())
+            {
+                return;
+            }
+            const QString ext = QFileInfo(path).suffix().toLower();
+            if (ext == QLatin1String("aac"))
+            {
+                primerWarnings.append(
+                    QStringLiteral("• %1 («%2») указано в голом формате ADTS (.aac).\n"
+                                   "  В формате .aac отсутствует тег компенсации праймера (CodecDelay / Edit List), "
+                                   "поэтому звук будет отставать на ~21–44 мс%3. Рекомендуется использовать "
+                                   ".wav / .flac / .mka / .m4a.")
+                        .arg(roleName, QFileInfo(path).fileName(),
+                             willConvert ? QStringLiteral(" и повторно сожмётся с потерей качества") : QString()));
+            }
+            else if ((ext == QLatin1String("mka") || ext == QLatin1String("mkv")) && QFileInfo::exists(path))
+            {
+                ProcessManager probeRunner(this);
+                const AudioSyncVerifyResult syncRes = AudioProcessor::verifyMkvAudioSync(path, &probeRunner);
+                if (!syncRes.ok)
+                {
+                    primerWarnings.append(
+                        QStringLiteral("• %1 («%2»):\n  %3")
+                            .arg(roleName, QFileInfo(path).fileName(), syncRes.warnings.join(QStringLiteral("\n  "))));
+                }
+            }
+        };
+
+        checkAudioInputPrimer(rusPath, QStringLiteral("Русское аудио"), convertRus);
+        checkAudioInputPrimer(origPath, QStringLiteral("Оригинальное аудио"), false);
+
+        auto isMp4FamilyExt = [](const QString& p)
+        {
+            const QString ext = QFileInfo(p).suffix().toLower();
+            return ext == QLatin1String("m4a") || ext == QLatin1String("mp4") || ext == QLatin1String("m4v") ||
+                   ext == QLatin1String("mov");
+        };
+        const bool needsMkvpropedit = (!rusPath.isEmpty() && isMp4FamilyExt(rusPath)) ||
+                                      (!origPath.isEmpty() && isMp4FamilyExt(origPath)) ||
+                                      (params.value(QStringLiteral("useAudioFromVideo"), false).toBool() &&
+                                       !videoPath.isEmpty() && isMp4FamilyExt(videoPath));
+        if (needsMkvpropedit)
+        {
+            const QString mkvpropeditExe = AppSettings::instance().mkvpropeditPath();
+            if (mkvpropeditExe.isEmpty() || !QFileInfo::exists(mkvpropeditExe))
+            {
+                primerWarnings.append(
+                    QStringLiteral("• Не найден mkvpropedit.exe (папка tools/). Автоматический перенос MP4 Edit List "
+                                   "в Matroska CodecDelay без перекодирования будет недоступен — возможен сдвиг "
+                                   "праймера на ~21–44 мс."));
+            }
+        }
+
+        if (!primerWarnings.isEmpty())
+        {
+            const auto primerReply = QMessageBox::warning(
+                this, QStringLiteral("Предупреждение о задержке аудио (праймер)"),
+                QStringLiteral("Обнаружен риск рассинхрона аудио в MKV:\n\n%1\n\nПродолжить сборку всё равно?")
+                    .arg(primerWarnings.join(QStringLiteral("\n\n"))),
+                QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+            if (primerReply != QMessageBox::Ok)
+            {
+                return;
+            }
+        }
+    }
+
+    if (!resolvedOutputPath.isEmpty() && QFileInfo::exists(resolvedOutputPath))
+    {
+        const auto overwriteReply =
+            QMessageBox::warning(this, QStringLiteral("Подтверждение перезаписи"),
+                                 QStringLiteral("Файл уже существует:\n%1\n\nПерезаписать существующий файл?")
+                                     .arg(QDir::toNativeSeparators(QFileInfo(resolvedOutputPath).absoluteFilePath())),
+                                 QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (overwriteReply != QMessageBox::Ok)
+        {
+            return;
+        }
     }
 
     // Сохраняем последнего автора сабов

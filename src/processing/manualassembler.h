@@ -33,6 +33,9 @@ public:
     static QString suggestOutputFileName(const QString& videoPath);
     static QString sanitizeOutputFileName(const QString& outputName);
     static QString deriveTvoeOutputFileName(const QString& outputName);
+    static QString computeOutputPath(const QVariantMap& params, QString* outTargetDir = nullptr);
+    static bool conflictsWithInputPaths(const QString& outputPath, const QVariantMap& params,
+                                        QString* conflictingInput = nullptr);
 
 public slots:
     void cancelOperation();

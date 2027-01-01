@@ -322,6 +322,37 @@ void AppSettings::setMkvextractPath(const QString& path)
     QMutexLocker lock(&m_mutex);
     m_mkvextractPath = path;
 }
+QString AppSettings::mkvpropeditPath() const
+{
+    QMutexLocker lock(&m_mutex);
+    const QString kAppDir = QCoreApplication::applicationDirPath();
+    QString candidate = QDir(kAppDir).filePath(QStringLiteral("tools/mkvpropedit.exe"));
+    if (QFileInfo::exists(candidate))
+    {
+        return QDir::toNativeSeparators(candidate);
+    }
+
+    candidate = QDir(kAppDir).filePath(QStringLiteral("mkvpropedit.exe"));
+    if (QFileInfo::exists(candidate))
+    {
+        return QDir::toNativeSeparators(candidate);
+    }
+
+    const QFileInfo mkvmergeInfo(m_mkvmergePath);
+    candidate = QDir(mkvmergeInfo.absolutePath()).filePath(QStringLiteral("mkvpropedit.exe"));
+    if (QFileInfo::exists(candidate))
+    {
+        return QDir::toNativeSeparators(candidate);
+    }
+
+    const QString inPath = QStandardPaths::findExecutable(QStringLiteral("mkvpropedit.exe"));
+    if (!inPath.isEmpty())
+    {
+        return QDir::toNativeSeparators(inPath);
+    }
+
+    return QDir::toNativeSeparators(candidate);
+}
 QString AppSettings::ffmpegPath() const
 {
     QMutexLocker lock(&m_mutex);

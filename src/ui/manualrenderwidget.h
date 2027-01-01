@@ -1,9 +1,9 @@
 #ifndef MANUALRENDERWIDGET_H
 #define MANUALRENDERWIDGET_H
 
-#include <QWidget>
+#include "mediaprobe.h"
 
-class MediaProbe;
+#include <QWidget>
 
 namespace Ui
 {
@@ -47,6 +47,7 @@ private:
     void setInputVideoPath(const QString& path);
 
     MediaProbe* m_mediaProbe = nullptr;
+    MediaProbeResult m_lastProbeResult;
     QString m_lastProbedPath;
     bool m_isProbing = false;
     Ui::ManualRenderWidget* ui;

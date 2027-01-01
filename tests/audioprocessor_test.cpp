@@ -24,6 +24,9 @@ private slots:
     void testStartConversionWithFakeRunner();
     void testStartNormalizationWithFakeRunner();
     void testConvertAudioSyncWithFakeRunner();
+    void testBuildConversionArgsStreamCopy();
+    void testProbeFirstPacketPrimerNsAndRemuxMka();
+    void testVerifyMkvAndMp4AudioSync();
 };
 
 void AudioProcessorTest::initTestCase()
@@ -281,6 +284,106 @@ void AudioProcessorTest::testConvertAudioSyncWithFakeRunner()
     const auto execs = fakeRunner.executeInvocations();
     QVERIFY(!execs.isEmpty());
     QVERIFY(execs.first().arguments.contains(QStringLiteral("320k")));
+}
+
+void AudioProcessorTest::testBuildConversionArgsStreamCopy()
+{
+    const QStringList args = AudioProcessor::buildConversionArgs(
+        QStringLiteral("converted_ru.mka"), QStringLiteral("converted_ru.m4a"), QStringLiteral("copy"));
+    QVERIFY(args.contains(QStringLiteral("-vn")));
+    QVERIFY(args.contains(QStringLiteral("-c:a")));
+    QCOMPARE(args.at(args.indexOf(QStringLiteral("-c:a")) + 1), QStringLiteral("copy"));
+    QVERIFY(!args.contains(QStringLiteral("-b:a")));
+}
+
+void AudioProcessorTest::testProbeFirstPacketPrimerNsAndRemuxMka()
+{
+    FakeProcessRunner fakeRunner;
+    fakeRunner.setExecuteHandler(
+        [](const QString& program, const QStringList& arguments, QByteArray& output) -> bool
+        {
+            const QString base = QFileInfo(program).fileName().toLower();
+            if (base.contains(QStringLiteral("ffprobe")) && arguments.contains(QStringLiteral("-read_intervals")))
+            {
+                output = QByteArrayLiteral(
+                    R"({"streams":[{"time_base":"1/48000"}],"packets":[{"pts":-2112,"pts_time":"-0.044000"}]})");
+                return true;
+            }
+            output.clear();
+            return true;
+        });
+
+    bool probeOk = false;
+    const qint64 primerNs =
+        AudioProcessor::probeFirstPacketPrimerNs(QStringLiteral("at.m4a"), 0, &fakeRunner, &probeOk);
+    QVERIFY(probeOk);
+    QCOMPARE(primerNs, 44000000LL);
+
+    QString errMsg;
+    QVERIFY(AudioProcessor::remuxMp4AudioToMkaWithPrimer(QStringLiteral("at.m4a"), 0, QStringLiteral("temp_out.mka"),
+                                                         primerNs, &fakeRunner, &errMsg));
+    const auto execs = fakeRunner.executeInvocations();
+    QVERIFY(execs.size() >= 3); // ffprobe + ffmpeg -c:a copy + mkvpropedit --set codec-delay=44000000
+    QVERIFY(execs.at(1).arguments.contains(QStringLiteral("copy")));
+    QVERIFY(execs.at(2).arguments.contains(QStringLiteral("codec-delay=44000000")));
+}
+
+void AudioProcessorTest::testVerifyMkvAndMp4AudioSync()
+{
+    AppSettings::instance().setMkvmergePath(QStringLiteral("mkvmerge.exe"));
+
+    // 1. Healthy MKV with CodecDelay = 44ms
+    FakeProcessRunner okMkvRunner;
+    okMkvRunner.setCustomExecuteResponse(
+        QStringLiteral("mkvmerge"), true,
+        QByteArrayLiteral(R"({"tracks":[)"
+                          R"({"id":0,"type":"video","codec":"HEVC","properties":{"minimum_timestamp":0}},)"
+                          R"({"id":1,"type":"audio","codec":"AAC","properties":{"codec_id":"A_AAC","minimum_timestamp":0,"codec_delay":44000000}})"
+                          R"(]})"));
+    const AudioSyncVerifyResult okMkv = AudioProcessor::verifyMkvAudioSync(QStringLiteral("good.mkv"), &okMkvRunner);
+    QVERIFY(okMkv.ok);
+    QVERIFY(okMkv.warnings.isEmpty());
+
+    // 2. Broken MKV: video shifted +44ms AND AAC missing CodecDelay
+    FakeProcessRunner badMkvRunner;
+    badMkvRunner.setCustomExecuteResponse(
+        QStringLiteral("mkvmerge"), true,
+        QByteArrayLiteral(R"({"tracks":[)"
+                          R"({"id":0,"type":"video","codec":"AVC","properties":{"minimum_timestamp":44000000}},)"
+                          R"({"id":1,"type":"audio","codec":"AAC","properties":{"codec_id":"A_AAC","minimum_timestamp":0,"codec_delay":0}})"
+                          R"(]})"));
+    const AudioSyncVerifyResult badMkv =
+        AudioProcessor::verifyMkvAudioSync(QStringLiteral("shifted.mkv"), &badMkvRunner);
+    QVERIFY(!badMkv.ok);
+    QCOMPARE(badMkv.warnings.size(), 2);
+
+    // 3. MP4 with missing Edit List primer (pts = 0 on AAC) vs valid primer (pts = -2112)
+    FakeProcessRunner mp4Runner;
+    int packetPts = 0;
+    mp4Runner.setExecuteHandler(
+        [&packetPts](const QString& program, const QStringList& arguments, QByteArray& output) -> bool
+        {
+            Q_UNUSED(program);
+            if (arguments.contains(QStringLiteral("-read_intervals")))
+            {
+                output = QStringLiteral(R"({"streams":[{"time_base":"1/48000"}],"packets":[{"pts":%1,"pts_time":"%2"}]})")
+                             .arg(packetPts)
+                             .arg(static_cast<double>(packetPts) / 48000.0, 0, 'f', 6)
+                             .toUtf8();
+                return true;
+            }
+            output = QByteArrayLiteral(R"({"streams":[{"codec_name":"aac","channels":2}],"format":{"duration":"60.0"}})");
+            return true;
+        });
+
+    const AudioSyncVerifyResult badMp4 = AudioProcessor::verifyMp4AudioSync(QStringLiteral("no_elst.mp4"), &mp4Runner);
+    QVERIFY(!badMp4.ok);
+    QCOMPARE(badMp4.warnings.size(), 1);
+
+    packetPts = -2112;
+    const AudioSyncVerifyResult okMp4 = AudioProcessor::verifyMp4AudioSync(QStringLiteral("good.mp4"), &mp4Runner);
+    QVERIFY(okMp4.ok);
+    QVERIFY(okMp4.warnings.isEmpty());
 }
 
 QTEST_MAIN(AudioProcessorTest)

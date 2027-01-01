@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QFileDialog>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QRegularExpression>
 #include <cmath>
@@ -348,6 +349,11 @@ void ManualExtractionWidget::onExtractClicked()
     }
 
     bool hasWork = false;
+    bool needFontsDir = false;
+    const QString fontsDir = QDir(sourceDir).filePath("attached_fonts");
+    QStringList plannedOutputs;
+    const QString inputClean = QDir::cleanPath(fileInfo.absoluteFilePath());
+
     QTreeWidgetItemIterator it(ui->tracksTree);
     while (*it)
     {
@@ -370,6 +376,7 @@ void ManualExtractionWidget::onExtractClicked()
 
                 QString outName = QString("%1_track%2_%3.%4").arg(baseName).arg(id).arg(lang).arg(ext);
                 QString outPath = QDir(sourceDir).filePath(outName);
+                plannedOutputs.append(outPath);
 
                 QString ffmpegMap;
                 if (trackType == "video")
@@ -413,9 +420,9 @@ void ManualExtractionWidget::onExtractClicked()
                     {
                         continue;
                     }
-                    QString fontsDir = QDir(sourceDir).filePath("attached_fonts");
-                    QDir().mkpath(fontsDir);
+                    needFontsDir = true;
                     QString outPath = QDir(fontsDir).filePath(fileName);
+                    plannedOutputs.append(outPath);
 
                     mkvextractAttach << QString("%1:%2").arg(id).arg(outPath);
                     hasWork = true;
@@ -429,6 +436,52 @@ void ManualExtractionWidget::onExtractClicked()
     {
         emit logMessage("Ничего не выбрано.", LogCategory::APP);
         return;
+    }
+
+    QStringList existingOutputs;
+    for (const QString& outPath : std::as_const(plannedOutputs))
+    {
+        const QFileInfo outFi(outPath);
+        if (QDir::cleanPath(outFi.absoluteFilePath()).compare(inputClean, Qt::CaseInsensitive) == 0)
+        {
+            QMessageBox::critical(this, QStringLiteral("Ошибка пути сохранения"),
+                                  QStringLiteral("Извлекаемый файл совпадает с исходным контейнером:\n%1")
+                                      .arg(QDir::toNativeSeparators(outPath)));
+            return;
+        }
+        if (outFi.exists())
+        {
+            const QString nativeOut = QDir::toNativeSeparators(outFi.absoluteFilePath());
+            if (!existingOutputs.contains(nativeOut, Qt::CaseInsensitive))
+            {
+                existingOutputs.append(nativeOut);
+            }
+        }
+    }
+
+    if (!existingOutputs.isEmpty())
+    {
+        constexpr qsizetype kMaxListed = 10;
+        QStringList shown = existingOutputs.mid(0, kMaxListed);
+        if (existingOutputs.size() > kMaxListed)
+        {
+            shown.append(QStringLiteral("…и ещё %1 файл(ов)").arg(existingOutputs.size() - kMaxListed));
+        }
+        const auto overwriteReply = QMessageBox::warning(
+            this, QStringLiteral("Подтверждение перезаписи"),
+            QStringLiteral("Следующие файлы уже существуют и будут перезаписаны:\n\n%1\n\nПродолжить извлечение с "
+                           "перезаписью?")
+                .arg(shown.join(QLatin1Char('\n'))),
+            QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (overwriteReply != QMessageBox::Ok)
+        {
+            return;
+        }
+    }
+
+    if (needFontsDir)
+    {
+        QDir().mkpath(fontsDir);
     }
 
     m_taskQueue.clear();

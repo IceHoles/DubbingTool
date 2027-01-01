@@ -16,6 +16,7 @@ private slots:
     void testParseZeroAudioTracks();
     void testParseCorruptedAndEmptyJson();
     void testParseUnrecognizedOrErrorsFails();
+    void testParseMinimumTimestampAndCodecDelay();
 };
 
 void MediaProbeTest::testParseVideoNotTrack0()
@@ -204,6 +205,42 @@ void MediaProbeTest::testParseUnrecognizedOrErrorsFails()
     const MediaProbeResult resErr =
         MediaProbe::parseMkvMergeJson(QByteArrayLiteral(R"({"errors":["bad file"]})"));
     QVERIFY(!resErr.ok);
+}
+
+void MediaProbeTest::testParseMinimumTimestampAndCodecDelay()
+{
+    const QByteArray json = R"({
+        "tracks": [
+            {
+                "id": 0,
+                "type": "video",
+                "codec": "AVC/H.264/MPEG-4p10",
+                "properties": {"codec_id": "V_MPEG4/ISO/AVC", "minimum_timestamp": 44000000}
+            },
+            {
+                "id": 1,
+                "type": "audio",
+                "codec": "AAC",
+                "properties": {
+                    "codec_id": "A_AAC",
+                    "language": "rus",
+                    "audio_channels": 2,
+                    "audio_sampling_frequency": 48000,
+                    "minimum_timestamp": 0,
+                    "codec_delay": 44000000
+                }
+            }
+        ]
+    })";
+
+    const MediaProbeResult res = MediaProbe::parseMkvMergeJson(json);
+    QVERIFY(res.ok);
+    QCOMPARE(res.videoTracks.size(), 1);
+    QCOMPARE(res.videoTracks[0].minimumTimestampNs, 44000000LL);
+    QCOMPARE(res.audioTracks.size(), 1);
+    QCOMPARE(res.audioTracks[0].sampleRate, 48000);
+    QCOMPARE(res.audioTracks[0].minimumTimestampNs, 0LL);
+    QCOMPARE(res.audioTracks[0].codecDelayNs, 44000000LL);
 }
 
 QTEST_MAIN(MediaProbeTest)

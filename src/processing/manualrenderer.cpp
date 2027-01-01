@@ -1,6 +1,7 @@
 #include "manualrenderer.h"
 
 #include "appsettings.h"
+#include "audioprocessor.h"
 #include "chapterhelper.h"
 #include "mediaprobe.h"
 #include "processmanager.h"
@@ -117,6 +118,32 @@ void applyForcedAacAudioArgs(QStringList& args, const QString& bitrate)
     upsertOptionBeforeOutput(QStringLiteral("-ac"), QStringLiteral("2"));
     upsertOptionBeforeOutput(QStringLiteral("-ar"), QStringLiteral("48000"));
 }
+
+void applyStreamCopyAudioArgs(QStringList& args)
+{
+    if (args.isEmpty())
+    {
+        return;
+    }
+
+    const QString outputArg = args.takeLast();
+    QStringList cleaned;
+    cleaned.reserve(args.size() + 3);
+    for (int i = 0; i < args.size(); ++i)
+    {
+        const QString& a = args.at(i);
+        if (a == QLatin1String("-c:a") || a == QLatin1String("-codec:a") || a == QLatin1String("-b:a") ||
+            a == QLatin1String("-audio_bitrate") || a == QLatin1String("-ac") || a == QLatin1String("-ar") ||
+            a == QLatin1String("-profile:a"))
+        {
+            ++i; // skip value
+            continue;
+        }
+        cleaned.append(a);
+    }
+    cleaned << QStringLiteral("-c:a") << QStringLiteral("copy") << outputArg;
+    args = cleaned;
+}
 } // namespace
 
 ManualRenderer::ManualRenderer(const QVariantMap& params, QObject* parent, IProcessRunner* processRunner)
@@ -211,9 +238,11 @@ void ManualRenderer::start()
 
     QByteArray jsonData;
     MediaProbeResult probeResult;
+    m_inputProbeResult = MediaProbeResult();
     if (m_processRunner->executeAndWait(AppSettings::instance().mkvmergePath(), {"-J", m_actualInputMkv}, jsonData))
     {
         probeResult = MediaProbe::parseMkvMergeJson(jsonData);
+        m_inputProbeResult = probeResult;
         if (probeResult.ok && probeResult.durationNs > 0)
         {
             m_sourceDurationS = probeResult.durationNs / 1000000000LL;
@@ -564,9 +593,80 @@ bool ManualRenderer::parsePreset(const QString& commandTemplate, QStringList& ou
 
     outAudioArgs << m_tempAudioM4a;
 
-    if (hasExternalAudio || m_params.value(QStringLiteral("reencodeAudioAac"), true).toBool())
+    const bool forceReencode = m_params.value(QStringLiteral("reencodeAudioAac"), false).toBool();
+    if (hasExternalAudio || forceReencode)
     {
         applyForcedAacAudioArgs(outAudioArgs, AppSettings::defaultAudioBitrateArg());
+    }
+    else if (m_inputProbeResult.ok && !m_inputProbeResult.audioTracks.isEmpty())
+    {
+        const MediaTrackInfo* selectedTrack = nullptr;
+        const qsizetype mapIdx = outAudioArgs.indexOf(QStringLiteral("-map"));
+        if (mapIdx >= 0 && mapIdx + 1 < outAudioArgs.size())
+        {
+            const QString mapSpec = outAudioArgs.at(mapIdx + 1);
+            if (mapSpec.contains(QLatin1String("language:rus"), Qt::CaseInsensitive))
+            {
+                for (const MediaTrackInfo& t : m_inputProbeResult.audioTracks)
+                {
+                    if (t.language.compare(QLatin1String("rus"), Qt::CaseInsensitive) == 0 ||
+                        t.language.compare(QLatin1String("ru"), Qt::CaseInsensitive) == 0)
+                    {
+                        selectedTrack = &t;
+                        break;
+                    }
+                }
+                if (selectedTrack == nullptr)
+                {
+                    selectedTrack = &m_inputProbeResult.audioTracks.first();
+                    outAudioArgs[mapIdx + 1] = QStringLiteral("0:a:0");
+                    emit logMessage(QStringLiteral("MP4 аудио: дорожка с языком 'rus' не найдена — выбрана первая "
+                                                   "аудиодорожка (0:a:0)."),
+                                    LogCategory::APP, LogLevel::Warning);
+                }
+            }
+            else if (mapSpec.startsWith(QLatin1String("0:a:")))
+            {
+                bool okIdx = false;
+                const int typeIdx = mapSpec.mid(4).toInt(&okIdx);
+                if (okIdx)
+                {
+                    for (const MediaTrackInfo& t : m_inputProbeResult.audioTracks)
+                    {
+                        if (t.typeIndex == typeIdx)
+                        {
+                            selectedTrack = &t;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (selectedTrack == nullptr)
+        {
+            selectedTrack = &m_inputProbeResult.audioTracks.first();
+        }
+
+        const bool isInputStereoAac = (selectedTrack->codecId.startsWith(QLatin1String("A_AAC"), Qt::CaseInsensitive) ||
+                                       selectedTrack->codec.contains(QLatin1String("AAC"), Qt::CaseInsensitive)) &&
+                                      (selectedTrack->channels <= 2);
+
+        if (isInputStereoAac && !outAudioArgs.contains(QStringLiteral("-af")))
+        {
+            applyStreamCopyAudioArgs(outAudioArgs);
+            emit logMessage(QStringLiteral("MP4 аудио: обнаружен готовый стерео AAC — прямое копирование без "
+                                           "повторного перекодирования (-c:a copy, праймер сохранён)."),
+                            LogCategory::APP);
+        }
+        else
+        {
+            applyForcedAacAudioArgs(outAudioArgs, AppSettings::defaultAudioBitrateArg());
+            emit logMessage(
+                QStringLiteral("MP4 аудио: входная дорожка (%1, %2 кан.) перекодируется в AAC 2.0 320 kbps.")
+                    .arg(selectedTrack->codec)
+                    .arg(selectedTrack->channels),
+                LogCategory::APP);
+        }
     }
 
     return true;
@@ -704,6 +804,19 @@ void ManualRenderer::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
         break;
 
     case RenderState::MuxMP4Box:
+        if (!m_finalOutputMp4.isEmpty() && QFileInfo::exists(m_finalOutputMp4))
+        {
+            const AudioSyncVerifyResult syncRes = AudioProcessor::verifyMp4AudioSync(m_finalOutputMp4, m_processRunner);
+            for (const QString& warn : syncRes.warnings)
+            {
+                emit logMessage(warn, LogCategory::APP, LogLevel::Warning);
+            }
+            if (syncRes.ok)
+            {
+                emit logMessage(QStringLiteral("Проверка синхронизации аудио MP4 (Edit List): праймер сохранён."),
+                                LogCategory::APP);
+            }
+        }
         cleanupTempFiles();
         emit progressUpdated(100, "Готово");
         emit logMessage(QStringLiteral("Рендер успешно завершен. Файл сохранён: %1")
